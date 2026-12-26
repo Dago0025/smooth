@@ -48,7 +48,7 @@ impl Table {
                 (true, false) => return Ordering::Greater,
                 (false, true) => return Ordering::Less,
                 _ if numbers => number(a).partial_cmp(&number(b)).unwrap_or(Ordering::Equal),
-                _ => a.to_lowercase().cmp(&b.to_lowercase()),
+                _ => natural(&a.to_lowercase(), &b.to_lowercase()),
             };
             if down {
                 o.reverse()
@@ -56,6 +56,32 @@ impl Table {
                 o
             }
         });
+    }
+}
+
+/// Words with numbers in them by the numbers: `n. 9` before `n. 10`.
+fn natural(a: &str, b: &str) -> Ordering {
+    let (mut a, mut b) = (a, b);
+    loop {
+        let split = |s: &str| {
+            let digit = s.starts_with(|c: char| c.is_ascii_digit());
+            (digit, s.find(|c: char| c.is_ascii_digit() != digit).unwrap_or(s.len()))
+        };
+        if a.is_empty() || b.is_empty() {
+            return a.len().cmp(&b.len());
+        }
+        let ((da, na), (db, nb)) = (split(a), split(b));
+        let (x, y) = (&a[..na], &b[..nb]);
+        let o = if da && db {
+            let (x, y) = (x.trim_start_matches('0'), y.trim_start_matches('0'));
+            x.len().cmp(&y.len()).then(x.cmp(y))
+        } else {
+            x.cmp(y)
+        };
+        if o != Ordering::Equal {
+            return o;
+        }
+        (a, b) = (&a[na..], &b[nb..]);
     }
 }
 
@@ -162,6 +188,12 @@ mod tests {
         assert_eq!(a.rows[3][1], "");
         a.sort(0, false);
         assert_eq!(a.rows.iter().map(|r| r[0].as_str()).collect::<String>(), "abCd");
+    }
+    #[test]
+    fn numbers_in_words() {
+        let mut v = ["n 10", "n 9", "a", "n 9b", "n 09", "n"];
+        v.sort_by(|a, b| natural(a, b));
+        assert_eq!(v, ["a", "n", "n 9", "n 09", "n 9b", "n 10"]);
     }
     #[test]
     fn figures() {

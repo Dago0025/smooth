@@ -9,7 +9,7 @@ use smooth_core::color::{readable, rgb, Color, Palette};
 use smooth_core::config::{Config, FileManager, Lang, Theme};
 use smooth_core::date::Date;
 use smooth_core::i18n::{self, long_date, plural, tr, Tongue};
-use smooth_core::look::{clock, decode, extension, file_name, fit, is_text, kind, same, svg_size, Ask, Kind, Zoom};
+use smooth_core::look::{clock, decode, extension, file_name, fit, is_text, kind, room, same, svg_size, Ask, Kind, Zoom};
 use smooth_core::markdown;
 use smooth_core::slides::{self, Deck};
 use smooth_core::table::{self, Table};
@@ -111,6 +111,11 @@ pub fn run(path: &str, owner: Option<isize>) -> Result<()> {
             let ours = m.hwnd == hwnd(h) || IsChild(hwnd(h), m.hwnd).as_bool();
             if m.message == WM_KEYDOWN && ours && wanted(m.wParam.0 as u16) {
                 push(Ev::Key(m.wParam.0 as u16));
+                continue;
+            }
+            // The box with the text scrolls only while it has the keyboard, so it is done for it.
+            if m.message == WM_MOUSEWHEEL && ours && m.hwnd != hwnd(h) && with(|v| matches!(v.view, View::Text(_))) == Some(true) {
+                push(Ev::Wheel((m.wParam.0 >> 16) as i16 as i32, 0, 0, false));
                 continue;
             }
             let _ = TranslateMessage(&m);
@@ -969,7 +974,10 @@ impl Viewer {
             let mut r = RECT::default();
             let _ = GetWindowRect(me, &mut r);
             let (cx, cy) = if self.out { ((r.left + r.right) / 2, (r.top + r.bottom) / 2) } else { (at.x + at.w / 2, at.y + at.h / 2) };
-            let (w, h) = fit(w, h, HEAD, (at.w as f32 / self.scale, at.h as f32 / self.scale));
+            let free = (at.w as f32 / self.scale, at.h as f32 / self.scale);
+            // Pictures, films and slides keep their shape.
+            let shaped = matches!(self.view, View::Picture { .. } | View::Media(_) | View::Deck(_));
+            let (w, h) = if shaped { fit(w, h, HEAD, free) } else { room(w, h, HEAD, free) };
             let (w, h) = (self.px(w), self.px(h));
             let x = (cx - w / 2).clamp(at.x, (at.x + at.w - w).max(at.x));
             let y = (cy - h / 2).clamp(at.y, (at.y + at.h - h).max(at.y));
@@ -1244,6 +1252,14 @@ impl Viewer {
                 self.paint_body();
             }
             View::Table { .. } if aside => self.slide_table(by * 90.0, 0.0),
+            View::Text(h) => unsafe {
+                let mut i = SCROLLINFO { cbSize: size_of::<SCROLLINFO>() as u32, fMask: SIF_RANGE | SIF_PAGE, ..Default::default() };
+                let _ = GetScrollInfo(*h, SB_VERT, &mut i);
+                let mut p = POINT::default();
+                SendMessageW(*h, EM_GETSCROLLPOS, None, Some(LPARAM(&mut p as *mut _ as isize)));
+                p.y = (p.y - (by * 90.0 * self.scale) as i32).clamp(0, (i.nMax - i.nPage as i32 + 1).max(0));
+                SendMessageW(*h, EM_SETSCROLLPOS, None, Some(LPARAM(&p as *const _ as isize)));
+            },
             _ => self.scroll(-by * 90.0),
         }
     }

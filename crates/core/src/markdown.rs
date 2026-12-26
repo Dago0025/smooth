@@ -59,7 +59,7 @@ impl Out {
         self.s.push_str("\\trowd\\trgaph120\\trleft0");
         for e in ends {
             if line {
-                self.s.push_str("\\clbrdrb\\brdrs\\brdrw10\\brdrcf5");
+                self.s.push_str("\\clbrdrt\\brdrs\\brdrw10\\brdrcf5\\clbrdrb\\brdrs\\brdrw10\\brdrcf5");
             }
             if well {
                 self.s.push_str("\\clcbpat4");
@@ -234,6 +234,9 @@ fn table<'a>(o: &mut Out, align: &[Alignment], events: &mut impl Iterator<Item =
             }
         }
     }
+    // Some air above it.
+    o.par(0, 0, 10);
+    o.end();
     let n = align.len().max(1);
     // Long columns get more room, but not all of it.
     let need: Vec<usize> = (0..n).map(|i| rows.iter().filter_map(|r| r.get(i)).map(|c| c.1).max().unwrap_or(0).clamp(5, 48)).collect();
