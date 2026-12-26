@@ -32,8 +32,9 @@ Each monitor has a pair of windows covering all of it:
 - the **showing** window has no redirection bitmap, holds the tree of visuals and lets every click through;
 - the **input** window is invisible and has a region cut to the islands and panels, so clicks elsewhere reach whatever is below.
 
-One pair per screen, however many islands there are, is what lets a pill grow, or a panel open above it, without any window being
-resized. Neither window ever takes part in Alt+Tab, Win+Tab or “show desktop”.
+One pair per screen, however many islands there are, is what makes a pill able to grow into a panel without any window being
+resized. With *Floating panels* enabled, the same pair draws the panel separately and leaves the islands in place.
+Neither window ever takes part in Alt+Tab, Win+Tab or “show desktop”.
 
 Above the painted content come live window pictures from the window manager (`compose/thumbs.rs`).
 
@@ -218,8 +219,8 @@ comes forward instead. A message never puts a window away, as a click on the ico
 
 ## Panels
 
-What the pill says for a moment (a login code, a screenshot) grows out of it. Panels to work in float above the bar with a gap (`layout::FLOAT`), and the
-bar stays as it is. `layout::room` says how high they can be, so that even the tallest does not touch it.
+With *Floating panels*, on from the start here, panels open at a gap (`layout::FLOAT`) above the bar, which stays as it is; without it they grow out of their
+island. `layout::room` says how high they can be, so that even the tallest does not touch the bar.
 
 ## Google Calendar
 

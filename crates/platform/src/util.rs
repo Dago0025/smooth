@@ -156,6 +156,8 @@ pub struct SystemLook {
     pub h24: bool,
     /// The language Windows speaks.
     pub tongue: Tongue,
+    /// The accent colour of Windows as `0xrrggbb`. Programs with moving wallpapers can keep it in step with the picture.
+    pub accent: Option<u32>,
 }
 pub fn system_look() -> SystemLook {
     const P: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
@@ -175,6 +177,8 @@ pub fn system_look() -> SystemLook {
                 0x10 => Tongue::Italian,
                 _ => Tongue::of(&text(&lang)),
             },
+            // Kept as 0xaabbggrr.
+            accent: reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\DWM", "AccentColor").map(|c| c.swap_bytes() >> 8),
         }
     }
 }
