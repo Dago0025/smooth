@@ -74,7 +74,7 @@ fn network_answers() {
 fn releases() {
     feed(
         &[
-            r##"{"tag_name":"v0.3.0","html_url":"https://github.com/fursonek/smooth/releases/tag/v0.3.0","body":"Hi\n## New\n- **a** [b](c) `d`\n  e","assets":[{"name":"smooth.exe","size":3000000,"digest":"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","url":"https://api.github.com/repos/fursonek/smooth/releases/assets/1","browser_download_url":"https://github.com/fursonek/smooth/releases/download/v0.3.0/smooth.exe"}]}"##,
+            r##"{"tag_name":"v0.3.0","html_url":"https://github.com/Dago0025/smooth/releases/tag/v0.3.0","body":"Hi\n## New\n- **a** [b](c) `d`\n  e","assets":[{"name":"smooth.exe","size":3000000,"digest":"sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","url":"https://api.github.com/repos/Dago0025/smooth/releases/assets/1","browser_download_url":"https://github.com/Dago0025/smooth/releases/download/v0.3.0/smooth.exe"}]}"##,
         ],
         |t| drop(release::read(t)),
     );
@@ -152,4 +152,20 @@ fn text_fields() {
         assert!(a <= b && b <= t.len());
         let _ = (t.selected(), t.before(b));
     }
+}
+
+#[test]
+fn google_calendar() {
+    let of = google::Calendar::default();
+    feed(
+        &[
+            r##"{"items":[{"id":"a","summary":"b","backgroundColor":"#9fe1e7","accessRole":"owner","location":"https://zoom.us/j/1","start":{"dateTime":"2026-12-28T10:00:00+01:00"},"end":{"date":"2026-12-28"},"attendees":[{"self":true}]}],"nextPageToken":"x"}"##,
+            r#"{"access_token":"a","error":{"message":"b"},"installed":{"client_id":"1.apps.googleusercontent.com"}}"#,
+            "GET /?state=abc&code=4%2F0A&error=%C5%BC HTTP/1.1",
+        ],
+        |t| {
+            let v = serde_json::from_str(t).unwrap_or_default();
+            drop((google::events(&v, &of, &|x| x), google::calendars(&v, "a"), google::token(t), google::error(t), google::client(t), google::answer(t, "abc"), ics::meeting(t)));
+        },
+    );
 }

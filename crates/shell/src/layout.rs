@@ -10,6 +10,12 @@ use std::cmp::Ordering;
 
 pub const GAP: f32 = 8.0;
 pub const MARGIN: f32 = 8.0;
+/// Between the bar and what opens above it.
+pub const FLOAT: f32 = 20.0;
+/// How high a panel can be without reaching the bar or the other edge.
+pub fn room(ctx: Ctx) -> f32 {
+    ctx.h - MARGIN * 2.0 - bar::PILL_H - FLOAT
+}
 /// The strip kept free for the bar.
 pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
 
@@ -87,7 +93,7 @@ mod tests {
     use super::*;
     use smooth_compose::Gfx;
     fn screen(w: f32, h: f32) -> (Ctx, State) {
-        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, tongue: Default::default() };
         (Ctx { apps: 0, monitor: 0, w, h }, State::new(Default::default(), look))
     }
     fn shared() -> Shared {
@@ -132,6 +138,8 @@ mod tests {
         for x in [0.0, 700.0, 1366.0] {
             let r = above(&st, ctx, rect(x, 720.0, 40.0, 40.0), (400.0, 600.0), 10.0);
             assert!(r.x >= MARGIN && r.right() <= ctx.w - MARGIN && r.y >= MARGIN && r.bottom() < 720.0);
+            let r = above(&st, ctx, rect(x, ctx.h - MARGIN - bar::PILL_H, 40.0, bar::PILL_H), (400.0, room(ctx)), FLOAT);
+            assert_eq!((r.y, ctx.h - MARGIN - bar::PILL_H - r.bottom()), (MARGIN, FLOAT), "the tallest panel still floats");
             let r = at(&st, ctx, x, 767.0, (200.0, 300.0));
             assert!(r.x >= MARGIN && r.right() <= ctx.w - MARGIN && r.bottom() <= ctx.h);
         }

@@ -1,13 +1,14 @@
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
 <h1 align="center">Smooth</h1>
-<p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
+<p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that opens whatever you need.</p>
+<p align="center">A version of <a href="https://github.com/fursonek/smooth">fursonek/smooth</a> with Google Calendar, folders in Start and Italian.</p>
 
 ![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
 
 Smooth takes the place of the taskbar, the Start menu, Alt+Tab and the quick settings. It is one native program
 written in Rust, drawn by the compositor that Windows itself uses. No browser engine, no background service, no account.
 
-> **State: 0.4, early.** It runs, and it is careful with your taskbar, but it has been used on very few computers so
+> **State: 0.5, early.** It runs, and it is careful with your taskbar, but it has been used on very few computers so
 > far. `smooth --try` starts it next to the normal taskbar and changes nothing.
 
 ## What it does
@@ -30,6 +31,10 @@ notification, a volume change, a microphone or camera in use, a login code to co
 - stash: the last things you copied, and files you dropped on the pill, ready to be dragged out again into any program;
 - to-do list, notifications, calendar. “Dentist at 3 pm tomorrow” is enough to add an event.
 
+**Google Calendar** can be connected with one or several accounts: every calendar in its colour, new events straight into the one you
+choose, and a button to join when an event has a Meet, Zoom or Teams address, also in the pill shortly before it starts.
+[How to connect it](#google-calendar).
+
 **What you copied** opens with <kbd>Win</kbd>+<kbd>V</kbd>: texts, links, colours, files, and pictures you can actually see.
 Type to search, arrows to choose, and <kbd>Enter</kbd> puts it right where you were typing. What you use often can be kept for good.
 
@@ -39,7 +44,8 @@ closer look and draw on it. If you do nothing, it goes away by itself, and is in
 ![The clipboard list and a screenshot in the pill](docs/images/clipboard.jpg)
 
 **Start and search** open with the Windows key: apps, Steam games, settings, files, sums, a few words with a meaning
-of their own (`timer 10`, `yt lo-fi`, `gh rust`), and the web. A right click on an app pins it, runs it as administrator, shows where
+of their own (`timer 10`, `yt lo-fi`, `gh rust`), and the web. Folders are boxes with
+their first nine apps in view: click one to start it, or the box to see the rest. A right click on an app pins it, puts it in a folder, runs it as administrator, shows where
 its file is, or uninstalls it.
 
 **Alt+Tab** shows live windows. Type to filter, press a number to jump, Delete to close.
@@ -57,7 +63,7 @@ mode, colour picker, night light, and the icons other programs keep in the notif
 
 ![Light theme: weather, home panel and Start](docs/images/light.jpg)
 
-Colours follow the wallpaper. There is a dark and a light theme, English and Polish, keyboard control everywhere, names
+Colours follow the wallpaper. There is a dark and a light theme, English, Polish and Italian, keyboard control everywhere, names
 and values for screen readers, and no movement when Windows is told to show no animations.
 
 | Keys | |
@@ -88,7 +94,7 @@ Replacing a part of the system is only acceptable if it can never leave you with
 
 ## Getting it
 
-Download `smooth.exe` from the [latest release](https://github.com/fursonek/smooth/releases/latest). It is one file:
+Download `smooth.exe` from the [latest release](https://github.com/Dago0025/smooth/releases/latest). It is one file:
 
 ```
 smooth.exe --try        beside the Windows taskbar, no keys taken
@@ -132,16 +138,31 @@ else talks to the network only once you switch it on:
 
 | | |
 |---|---|
-| New versions | nothing about you or your computer, to [GitHub](https://github.com/fursonek/smooth/releases) |
+| New versions | nothing about you or your computer, to [GitHub](https://github.com/Dago0025/smooth/releases) |
 | Weather | what you type to find your town, then its coordinates, to [Open-Meteo](https://open-meteo.com) |
 | GitHub activity | your public contributions page, once you enter a user name |
-| Calendars | the `.ics` addresses you add |
+| Google Calendar | the calendars and events of the accounts you connect, from and to Google |
+| Other calendars | the `.ics` addresses you add |
 | AI plan limits | the `https://` addresses you add, if any |
 
 Login codes are found by looking at notifications on your computer, and stay there. The clipboard list, pictures included, is
 a folder on your computer and nothing else. It can be switched off, and leaves out what password managers mark as private. AI plan limits come from files T3 Code and Codex keep on your computer and from the
 status line of Claude Code, which you can connect in the settings; Smooth never signs in anywhere for them. The pictures of
 people in notifications come from the list of notifications Windows keeps.
+
+## Google Calendar
+
+Google wants every program that reads a calendar to have a key. Make your own, once:
+
+1. In [Google Cloud](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com) choose or make a project and switch on the *Google Calendar API*.
+2. Under [*Audience*](https://console.cloud.google.com/auth/audience) choose *Internal* if only accounts of your organisation will be used. For others choose *External* and
+   publish the app: while it is only being tested, Google ends every permission after a week.
+3. Under [*Clients*](https://console.cloud.google.com/auth/clients) create one of the kind *Desktop app* and download its JSON file.
+4. Put the path of that file in *Settings → Weather and accounts → Google Calendar*, and press *Sign in with Google*.
+
+Smooth may then read the list of your calendars, and read and add events. The password stays with Google. The key and the permission are kept in
+`google.bin`, encrypted by Windows for your user on this computer; *Remove* takes the permission back. Events are read every ten minutes and
+when the home panel opens, from forty days ago to half a year ahead. Changing or deleting one happens in Google Calendar, a click away.
 
 ## Limits from anywhere
 

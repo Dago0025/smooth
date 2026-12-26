@@ -44,6 +44,7 @@ pub mod g {
     pub const CALC: char = '\u{E8EF}';
     pub const COPY: char = '\u{E8C8}';
     pub const PASTE: char = '\u{E77F}';
+    pub const VIDEO: char = '\u{E714}';
     pub const CAMERA: char = '\u{E722}';
     pub const MIC: char = '\u{E720}';
     pub const SUN: char = '\u{E706}';
@@ -412,5 +413,5 @@ pub fn bytes(n: u64) -> String {
         _ => (n / 1024.0, "KB"),
     };
     let s = if v >= 100.0 || u == "KB" { format!("{v:.0}") } else { format!("{v:.1}") };
-    format!("{} {u}", if smooth_core::i18n::polish() { s.replace('.', ",") } else { s })
+    format!("{} {u}", smooth_core::i18n::decimal(s))
 }

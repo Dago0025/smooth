@@ -20,7 +20,7 @@ fn brightness(st: &State, ctx: Ctx) -> Option<&smooth_platform::power::Screen> {
 
 #[test]
 fn brightness_never_controls_a_different_screen() {
-    let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false };
+    let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, tongue: Default::default() };
     let mut st = State::new(Default::default(), look);
     let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
     st.screens.push(smooth_platform::power::Screen { monitor: 2, level: 0.5 });
@@ -40,7 +40,7 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
         Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + st.sound.sessions.len().max(1) as f32 * 56.0).min(620.0),
         Quick::Power => PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
     };
-    (W, h.min(ctx.h - 24.0))
+    (W, h.min(crate::layout::room(ctx)))
 }
 
 pub fn draw(ui: &mut Ui, q: Quick) {

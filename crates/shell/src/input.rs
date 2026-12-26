@@ -744,6 +744,7 @@ impl App {
                         self.forget_password();
                         self.dirty |= topic::VIEW;
                     }
+                    _ if self.panel() == Some(&What::Start) && self.st.folder.is_some() => self.act(Act::Folder(None), self.keyboard()),
                     _ => self.close(true),
                 }
                 return;

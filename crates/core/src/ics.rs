@@ -1,7 +1,8 @@
 //! Reads calendars in iCalendar form and lists what happens between two days.
+use crate::color::Color;
 use crate::date::{Date, DAY};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Event {
     pub title: String,
     pub place: String,
@@ -9,12 +10,31 @@ pub struct Event {
     pub start: i64,
     pub end: i64,
     pub all_day: bool,
+    /// The colour of its calendar, if that has one.
+    pub color: Option<Color>,
+    /// Where it can be seen and changed.
+    pub link: String,
+    /// Where the meeting takes place online.
+    pub meet: String,
+}
+
+/// The address of an online meeting somewhere in a text.
+pub fn meeting(text: &str) -> Option<String> {
+    const PLACES: [(&str, &str); 7] =
+        [("meet.google.com", ""), ("zoom.us", "j/"), ("zoom.us", "my/"), ("teams.microsoft.com", "l/meetup-join/"), ("teams.microsoft.com", "meet/"), ("teams.live.com", "meet/"), ("webex.com", "")];
+    text.split(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\\')).filter_map(|w| w.find("https://").map(|i| w[i..].trim_end_matches(['.', ',', ';', ')', ']']))).find_map(|w| {
+        let (host, path) = w["https://".len()..].split_once('/')?;
+        // The whole name of the server or its end, so that nobody else can pass for one of them.
+        let there = |(h, p): &(&str, &str)| host.strip_suffix(h).is_some_and(|r| r.is_empty() || r.ends_with('.')) && path.len() > p.len() && path.starts_with(p);
+        PLACES.iter().any(there).then(|| w.to_string())
+    })
 }
 
 #[derive(Default, Clone)]
 struct Raw<'a> {
     title: String,
     place: String,
+    meet: Option<String>,
     /// By the clocks of its zone. The other times are local seconds.
     start: Option<(i64, bool, Option<&'a Zone>)>,
     end: Option<i64>,
@@ -190,7 +210,12 @@ pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -
         let Some(r) = cur.as_mut().filter(|_| nested == 0) else { continue };
         match name.as_str() {
             "SUMMARY" => r.title = unescape(val),
-            "LOCATION" => r.place = unescape(val),
+            "LOCATION" => {
+                r.meet = r.meet.take().or_else(|| meeting(val));
+                r.place = if meeting(val).is_some() { String::new() } else { unescape(val) };
+            }
+            "X-GOOGLE-CONFERENCE" => r.meet = meeting(val).or(r.meet.take()),
+            "DESCRIPTION" => r.meet = r.meet.take().or_else(|| meeting(val)),
             "DTSTART" => r.start = read(params, val),
             "DTEND" => r.end = local(params, val),
             "DURATION" => r.length = length(val),
@@ -215,7 +240,7 @@ pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -
             let s = here(t, zone);
             let gone = r.skip.contains(&s) || r.recurrence_id.is_none() && moved.iter().any(|m| m.0 == r.uid && m.1 == s);
             if !gone && s < hi && (s + len > lo || s >= lo) {
-                out.push(Event { title: r.title.clone(), place: r.place.clone(), start: s, end: s + len, all_day });
+                out.push(Event { title: r.title.clone(), place: r.place.clone(), start: s, end: s + len, all_day, meet: r.meet.clone().unwrap_or_default(), ..Default::default() });
             }
         };
         if r.rule.is_empty() || r.recurrence_id.is_some() {
@@ -474,6 +499,25 @@ mod tests {
         for bad in ["P1M", "PT", "P", "-PT1H", "PT1H5", "PTXH"] {
             assert_eq!(len(&format!("DTSTART:20261222T090000\r\nDURATION:{bad}")), [0], "{bad}");
         }
+    }
+    #[test]
+    fn meetings() {
+        for (text, url) in [
+            ("Join: https://meet.google.com/abc-defg-hij.", Some("https://meet.google.com/abc-defg-hij")),
+            ("a\\nhttps://us02web.zoom.us/j/1?pwd=2\\nb", Some("https://us02web.zoom.us/j/1?pwd=2")),
+            ("<https://teams.microsoft.com/l/meetup-join/19%3ax>", Some("https://teams.microsoft.com/l/meetup-join/19%3ax")),
+            ("https://example.com/ and https://meet.google.com/x-y", Some("https://meet.google.com/x-y")),
+            ("https://evilmeet.google.com.example.com/abc", None),
+            ("https://evil-zoom.us/j/1", None),
+            ("http://meet.google.com/abc", None),
+            ("https://zoom.us/pricing", None),
+            ("https://", None),
+        ] {
+            assert_eq!(meeting(text).as_deref(), url, "{text}");
+        }
+        let t = "BEGIN:VEVENT\r\nDTSTART:20261224T100000\r\nLOCATION:https://zoom.us/j/1\r\nX-GOOGLE-CONFERENCE:https://meet.google.com/a-b\r\nEND:VEVENT";
+        let e = &events(t, Date::new(2026, 12, 24), Date::new(2026, 12, 25), &|u| u)[0];
+        assert_eq!((e.meet.as_str(), e.place.as_str()), ("https://meet.google.com/a-b", ""));
     }
     #[test]
     fn garbage_is_harmless() {

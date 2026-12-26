@@ -60,6 +60,9 @@ pub enum Quick {
 pub enum Menu {
     App(String),
     StartApp(String),
+    /// Which folder of Start an app should go to.
+    ToFolder(String),
+    Folder(usize),
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
@@ -106,6 +109,10 @@ pub enum Field {
     Town,
     Github,
     Calendar,
+    /// The client to sign in to Google with.
+    GoogleClient,
+    /// The name of the open folder in Start.
+    FolderName,
     /// A file or address with limits.
     Limits,
     Name,
@@ -151,6 +158,17 @@ pub enum Act {
     Pin(String),
     Unpin(String),
     StartPin(String, bool),
+    /// Open a folder in Start, or go back from it.
+    Folder(Option<usize>),
+    /// Make one, perhaps with an app in it.
+    FolderNew(Option<String>),
+    FolderPut(usize, String),
+    FolderTake(usize, String),
+    /// By so many places.
+    FolderMove(usize, isize),
+    FolderDelete(usize),
+    /// Choose the name and the apps of a folder.
+    FolderArrange(usize, bool),
     Uninstall(String),
     HideApp(String),
     ChooseIcon(String),
@@ -211,6 +229,11 @@ pub enum Act {
     Set(Change),
     Autostart(bool),
     ClaudeSetup,
+    GoogleSignIn,
+    /// Do not wait for the browser any longer.
+    GoogleStop,
+    GoogleSignOut(String),
+    GoogleForget,
     /// Ask for a new version now.
     LookForUpdate,
     Update,
@@ -329,6 +352,20 @@ pub enum Pill {
     Idle,
 }
 
+/// One line of a day.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Entry {
+    pub start: i64,
+    pub end: i64,
+    pub title: String,
+    pub place: String,
+    pub color: Option<Color>,
+    pub link: String,
+    pub meet: String,
+    /// Which of the user's own events it is.
+    pub own: Option<usize>,
+}
+
 pub struct State {
     pub cfg: Config,
     pub look: os::util::SystemLook,
@@ -382,7 +419,9 @@ pub struct State {
 
     pub weather: Option<Weather>,
     pub towns: Vec<Town>,
+    /// From all calendars, in order.
     pub events: Vec<Event>,
+    pub google: smooth_core::google::Status,
     pub own: Vec<OwnEvent>,
     pub todos: Vec<Todo>,
     pub stash: Stash,
@@ -403,6 +442,9 @@ pub struct State {
     pub drafts: BTreeMap<Field, TextBox>,
     pub field: Option<Field>,
     pub results: Vec<Hit>,
+    /// The open folder in Start, and whether it is being arranged.
+    pub folder: Option<usize>,
+    pub arrange: bool,
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
     pub sort: Sort,
@@ -464,6 +506,7 @@ impl State {
             weather: None,
             towns: vec![],
             events: vec![],
+            google: Default::default(),
             own: vec![],
             todos: vec![],
             stash: Default::default(),
@@ -482,6 +525,8 @@ impl State {
             drafts: Default::default(),
             field: None,
             results: vec![],
+            folder: None,
+            arrange: false,
             clips: vec![],
             sort: Sort::All,
             selected: 0,
@@ -595,18 +640,37 @@ impl State {
     fn next_event(&self) -> Option<usize> {
         self.events.iter().position(|e| !e.all_day && e.start >= self.now - 300 && e.start <= self.now + 3600)
     }
-    /// Events of one day, own ones included, in order: start, end, title, place, index of an own event.
-    pub fn agenda(&self, day: Date) -> Vec<(i64, i64, String, String, Option<usize>)> {
+    /// Events of one day, own ones included, in order.
+    pub fn agenda(&self, day: Date) -> Vec<Entry> {
         let (a, b) = (day.at(0), day.add(1).at(0));
         let mut v: Vec<_> = self
             .events
             .iter()
             .filter(|e| e.start < b && e.end.max(e.start + 1) > a)
-            .map(|e| (if e.all_day { a } else { e.start }, if e.all_day { b } else { e.end }, e.title.clone(), e.place.clone(), None))
+            .map(|e| Entry {
+                start: if e.all_day { a } else { e.start },
+                end: if e.all_day { b } else { e.end },
+                title: e.title.clone(),
+                place: e.place.clone(),
+                color: e.color,
+                link: e.link.clone(),
+                meet: e.meet.clone(),
+                own: None,
+            })
             .collect();
-        v.extend(self.own.iter().enumerate().filter(|(_, e)| e.start >= a && e.start < b).map(|(i, e)| (e.start, e.start, e.title.clone(), String::new(), Some(i))));
-        v.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.cmp(&b.2)));
+        v.extend(self.own.iter().enumerate().filter(|(_, e)| e.start >= a && e.start < b).map(|(i, e)| Entry {
+            start: e.start,
+            end: e.start,
+            title: e.title.clone(),
+            own: Some(i),
+            ..Default::default()
+        }));
+        v.sort_by(|a, b| a.start.cmp(&b.start).then(a.title.cmp(&b.title)));
         v
+    }
+    /// The calendar of Google that gets what is added here.
+    pub fn target(&self) -> Option<&smooth_core::google::Calendar> {
+        self.google.calendars.iter().find(|c| c.writable && c.id == self.cfg.feeds.new_events)
     }
     pub fn unread(&self) -> usize {
         self.notes.len()
@@ -618,12 +682,12 @@ mod tests {
     use super::*;
     #[test]
     fn a_holiday_lasts_all_day() {
-        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, tongue: Default::default() });
         let d = Date::new(2026, 12, 24);
-        st.events = vec![Event { title: "Holiday".into(), place: String::new(), start: d.at(0), end: d.add(2).at(0), all_day: true }];
+        st.events = vec![Event { title: "Holiday".into(), place: String::new(), start: d.at(0), end: d.add(2).at(0), all_day: true, ..Default::default() }];
         for day in [d, d.add(1)] {
             let v = st.agenda(day);
-            assert_eq!((v.len(), v[0].0, v[0].1), (1, day.at(0), day.add(1).at(0)));
+            assert_eq!((v.len(), v[0].start, v[0].end), (1, day.at(0), day.add(1).at(0)));
         }
         assert!(st.agenda(d.add(2)).is_empty());
     }

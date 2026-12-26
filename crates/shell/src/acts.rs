@@ -5,6 +5,7 @@ use crate::overlay::{grows_from, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
+use smooth_core::config::Folder;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
@@ -79,6 +80,58 @@ impl App {
                     v.push(id);
                 }
                 self.set(|c| c.bar.start_pins = Some(v));
+            }
+            Act::Folder(i) => {
+                // What was typed belongs to the folder that is open now.
+                self.set_field(Some(Field::Search));
+                self.st.drafts.insert(Field::Search, TextBox::default());
+                self.edited(Field::Search);
+                (self.st.folder, self.st.arrange) = (i, false);
+                self.dirty |= topic::VIEW;
+            }
+            Act::FolderNew(app) => {
+                let i = self.st.cfg.bar.start_folders.len();
+                let pinned = crate::views::start::pinned(&self.st);
+                self.set(|c| {
+                    c.bar.start_folders.push(Folder { name: tr("New folder").into(), apps: vec![] });
+                    if let Some(a) = app {
+                        c.bar.put_in_folder(i, &a, pinned);
+                    }
+                });
+                self.act(Act::FolderArrange(i, true), at);
+            }
+            Act::FolderPut(i, app) => {
+                let pinned = crate::views::start::pinned(&self.st);
+                self.set(|c| c.bar.put_in_folder(i, &app, pinned));
+            }
+            Act::FolderTake(i, app) => self.set(|c| {
+                if let Some(f) = c.bar.start_folders.get_mut(i) {
+                    f.apps.retain(|a| *a != app);
+                }
+            }),
+            Act::FolderMove(i, by) => self.set(|c| {
+                let to = i.saturating_add_signed(by);
+                if i.max(to) < c.bar.start_folders.len() {
+                    c.bar.start_folders.swap(i, to);
+                }
+            }),
+            Act::FolderDelete(i) => {
+                self.act(Act::Folder(None), at);
+                self.set(|c| {
+                    if i < c.bar.start_folders.len() {
+                        c.bar.start_folders.remove(i);
+                    }
+                });
+            }
+            Act::FolderArrange(i, on) => {
+                self.act(Act::Folder(Some(i)), at);
+                if on {
+                    let mut t = TextBox::new(self.st.cfg.bar.start_folders.get(i).map_or("", |f| f.name.as_str()));
+                    t.select_all();
+                    self.st.drafts.insert(Field::FolderName, t);
+                    self.set_field(Some(Field::FolderName));
+                    self.st.arrange = true;
+                }
             }
             Act::Uninstall(id) => {
                 self.expect();
@@ -371,6 +424,18 @@ impl App {
                 self.st.claude_ready = crate::install::claude_ready();
                 self.dirty |= topic::VIEW | topic::LIMITS;
             }
+            Act::GoogleSignIn => {
+                self.st.google.waiting = true;
+                self.dirty |= topic::VIEW;
+                crate::google::sign_in(&self.link);
+            }
+            Act::GoogleStop => {
+                self.st.google.waiting = false;
+                self.dirty |= topic::VIEW;
+                crate::google::stop_waiting();
+            }
+            Act::GoogleSignOut(email) => crate::google::sign_out(&self.link, email),
+            Act::GoogleForget => crate::google::forget_client(&self.link),
             Act::LookForUpdate => self.look_for_update(),
             Act::Update => {
                 if let (Some(r), false) = (self.st.update.newer().cloned(), self.st.update.busy()) {
@@ -512,6 +577,12 @@ impl App {
                         self.st.todos.push(Todo { text: e.title, done: false, day });
                         self.todos_changed();
                     }
+                    (_, m) if self.st.target().is_some() => {
+                        let to = self.st.target().cloned().unwrap_or_default();
+                        crate::google::add(&self.link, &to, e.title, day, m);
+                        self.st.day = day;
+                        self.dirty |= topic::VIEW;
+                    }
                     (_, m) => {
                         self.st.own.push(OwnEvent { title: e.title, start: day.at(m.unwrap_or(0)) });
                         self.events_changed();
@@ -558,6 +629,17 @@ impl App {
                     });
                 }
             }
+            Field::GoogleClient => {
+                if text.is_empty() {
+                } else if crate::google::introduce(&text) {
+                    clear(self);
+                    self.set_field(None);
+                    self.st.google.ready = true;
+                    self.dirty |= topic::VIEW;
+                } else {
+                    self.say(tr("That is not the file"), tr("Google gives it for a client of the kind “Desktop app”"));
+                }
+            }
             Field::Limits => {
                 // Explorer copies paths in quotes.
                 let from = text.trim().trim_matches('"').to_string();
@@ -575,6 +657,11 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
+            Field::FolderName => {
+                self.set_field(Some(Field::Search));
+                self.st.arrange = self.st.folder.and_then(|i| self.st.cfg.bar.start_folders.get(i)).is_some_and(|f| f.apps.is_empty());
+                self.dirty |= topic::VIEW;
+            }
             Field::Name | Field::Font | Field::Github => self.set_field(None),
         }
     }
@@ -584,6 +671,15 @@ impl App {
         let t = self.st.draft(f).trim().to_string();
         match f {
             Field::Name => self.set(|c| c.general.name = t),
+            Field::FolderName => {
+                if let Some(i) = self.st.folder.filter(|_| !t.is_empty()) {
+                    self.set(|c| {
+                        if let Some(f) = c.bar.start_folders.get_mut(i) {
+                            f.name = t;
+                        }
+                    });
+                }
+            }
             Field::Font => self.set(|c| c.look.font = t),
             Field::Github => {
                 // A pasted address of the profile is fine too.

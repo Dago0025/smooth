@@ -15,7 +15,7 @@ const TOP: usize = 6;
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
 
 pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
-    let max = ctx.h - 90.0;
+    let max = crate::layout::room(ctx);
     match w {
         What::Weather => (400.0, 376.0),
         What::Windows(id) => {
@@ -176,12 +176,7 @@ fn big(ui: &mut Ui, a: &mut Rect, v: f32, what: &str) {
 /// Small loads with a digit after the point, or everything would be 0%.
 fn share(v: f32) -> String {
     let p = v * 100.0;
-    let s = if p < 9.95 { format!("{p:.1}%") } else { format!("{p:.0}%") };
-    if smooth_core::i18n::polish() {
-        s.replace('.', ",")
-    } else {
-        s
-    }
+    smooth_core::i18n::decimal(if p < 9.95 { format!("{p:.1}%") } else { format!("{p:.0}%") })
 }
 fn top(ui: &mut Ui, mut a: Rect, memory: bool) {
     let (st, c) = (ui.st, ui.c);

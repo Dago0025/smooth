@@ -27,6 +27,11 @@ const LIMIT: usize = 8 << 20;
 pub fn get(url: &str) -> Result<String> {
     fetch(url, LIMIT, |_| {}).map(|b| String::from_utf8_lossy(&b).into_owned())
 }
+/// Ask with headers, one per line, and perhaps something to send; then it is a POST. Gives the number of the
+/// answer and its text, also when the server refuses.
+pub fn ask(url: &str, headers: &str, body: Option<&str>) -> Result<(u32, String)> {
+    talk(url, headers, body, LIMIT, |_| {}).map(|(code, b)| (code, String::from_utf8_lossy(&b).into_owned()))
+}
 /// The server has answered that there is no such thing.
 pub fn missing(e: &Error) -> bool {
     e.code() == status(404)
@@ -36,7 +41,13 @@ fn status(code: u32) -> HRESULT {
 }
 
 /// Not more than about `limit` bytes. `so_far` hears how many there are.
-pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
+pub fn fetch(url: &str, limit: usize, so_far: impl FnMut(usize)) -> Result<Vec<u8>> {
+    match talk(url, "", None, limit, so_far)? {
+        (200, b) => Ok(b),
+        (code, _) => Err(Error::new(status(code), format!("HTTP {code}"))),
+    }
+}
+fn talk(url: &str, headers: &str, body: Option<&str>, limit: usize, mut so_far: impl FnMut(usize)) -> Result<(u32, Vec<u8>)> {
     unsafe {
         let wide: Vec<u16> = url.encode_utf16().collect();
         let mut u = URL_COMPONENTS { dwStructSize: size_of::<URL_COMPONENTS>() as u32, dwHostNameLength: u32::MAX, dwUrlPathLength: u32::MAX, ..Default::default() };
@@ -52,14 +63,13 @@ pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<V
         WinHttpSetTimeouts(s.0, 5000, 5000, 5000, 10000)?;
         // No compression: with it, reading fails on some machines, and the documents are small.
         let c = Handle::new(WinHttpConnect(s.0, &host, u.nPort, 0))?;
-        let r = Handle::new(WinHttpOpenRequest(c.0, w!("GET"), &path, None, None, std::ptr::null(), WINHTTP_FLAG_SECURE))?;
-        WinHttpSendRequest(r.0, None, None, 0, 0, 0)?;
+        let r = Handle::new(WinHttpOpenRequest(c.0, if body.is_some() { w!("POST") } else { w!("GET") }, &path, None, None, std::ptr::null(), WINHTTP_FLAG_SECURE))?;
+        let headers: Vec<u16> = headers.encode_utf16().collect();
+        let sent = body.unwrap_or_default().as_bytes();
+        WinHttpSendRequest(r.0, Some(&headers).filter(|h| !h.is_empty()).map(|h| h.as_slice()), (!sent.is_empty()).then_some(sent.as_ptr() as _), sent.len() as u32, sent.len() as u32, 0)?;
         WinHttpReceiveResponse(r.0, std::ptr::null_mut())?;
         let (mut code, mut n) = (0u32, 4u32);
         WinHttpQueryHeaders(r.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, None, Some(&mut code as *mut _ as _), &mut n, std::ptr::null_mut())?;
-        if code != 200 {
-            return Err(Error::new(status(code), format!("HTTP {code}")));
-        }
         let mut out = vec![];
         let mut b = [0u8; 16384];
         loop {
@@ -71,6 +81,6 @@ pub fn fetch(url: &str, limit: usize, mut so_far: impl FnMut(usize)) -> Result<V
             out.extend_from_slice(&b[..n as usize]);
             so_far(out.len());
         }
-        Ok(out)
+        Ok((code, out))
     }
 }

@@ -69,11 +69,37 @@ fn items(st: &State, m: &Menu) -> Vec<Option<Item>> {
             let mut v = vec![i(g::WINDOW, tr("Open"), Act::Launch(id.clone()))];
             v.extend(run.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
             v.push(None);
+            v.push(i(g::FOLDER, tr("Put in a folder…"), Act::Open(What::Menu(Menu::ToFolder(id.clone())))));
+            for (k, f) in st.cfg.bar.start_folders.iter().enumerate().filter(|(_, f)| f.apps.contains(id)) {
+                v.push(i(g::CLOSE, &tr("Take out of {}").replace("{}", &f.name), Act::FolderTake(k, id.clone())));
+            }
             v.extend(pins.into_iter().map(|(glyph, label, act)| i(glyph, label, act)));
             if !gone.is_empty() {
                 v.push(None);
                 v.extend(gone.into_iter().map(|(glyph, label, act)| bad(glyph, label, act)));
             }
+            v
+        }
+        Menu::ToFolder(id) => {
+            let mut v: Vec<_> = st.cfg.bar.start_folders.iter().enumerate().filter(|(_, f)| !f.apps.contains(id)).map(|(k, f)| i(g::FOLDER, &f.name, Act::FolderPut(k, id.clone()))).collect();
+            if !v.is_empty() {
+                v.push(None);
+            }
+            v.push(i(g::ADD, tr("New folder"), Act::FolderNew(Some(id.clone()))));
+            v
+        }
+        Menu::Folder(k) => {
+            let mut v = vec![i(g::FOLDER, tr("Open"), Act::Folder(Some(*k))), i(g::EDIT, tr("Name and apps…"), Act::FolderArrange(*k, true)), None];
+            if *k > 0 {
+                v.push(i(g::LEFT, tr("Move back"), Act::FolderMove(*k, -1)));
+            }
+            if k + 1 < st.cfg.bar.start_folders.len() {
+                v.push(i(g::RIGHT, tr("Move forward"), Act::FolderMove(*k, 1)));
+            }
+            if v.last().is_some_and(|l| l.is_some()) {
+                v.push(None);
+            }
+            v.push(bad(g::DELETE, tr("Remove the folder"), Act::FolderDelete(*k)));
             v
         }
         Menu::Uninstall(id) => {

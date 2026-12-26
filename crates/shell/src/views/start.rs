@@ -1,6 +1,8 @@
 //! Start and search are one panel: typing turns the first into the second.
 use crate::state::*;
 use crate::ui::*;
+use smooth_core::color::Color;
+use smooth_core::config::Folder;
 use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 
@@ -12,6 +14,14 @@ const ROW: f32 = 50.0;
 /// The card next to the results: its picture, names and button, and a line for everything else that can be done.
 const CARD: f32 = 198.0;
 const LINE: f32 = 34.0;
+/// Folders stand next to each other as boxes; the first apps can be seen, and started, from outside.
+const BOXES: usize = 4;
+const BOX: f32 = 172.0;
+const CELL: f32 = 41.0;
+const INSIDE: usize = 9;
+/// The line above a list, and the one with the name of an open folder.
+const HEAD: f32 = 34.0;
+const NAME: f32 = 50.0;
 
 /// What is pinned in Start: the user's choice, or else the taskbar's pins.
 pub fn pinned(st: &State) -> Vec<String> {
@@ -26,6 +36,23 @@ fn listed(st: &State) -> &[smooth_platform::apps::App] {
         &st.apps
     } else {
         &[]
+    }
+}
+/// The open folder.
+fn open(st: &State) -> Option<(usize, &Folder)> {
+    st.folder.and_then(|i| Some((i, st.cfg.bar.start_folders.get(i)?)))
+}
+/// The apps that could be added to a folder.
+fn others<'a>(st: &'a State, f: &'a Folder) -> impl Iterator<Item = &'a smooth_platform::apps::App> {
+    st.apps.iter().filter(|a| !f.apps.contains(&a.id))
+}
+fn grid(n: usize) -> f32 {
+    n.div_ceil(COLS).max(1) as f32 * TILE
+}
+fn boxes(st: &State) -> f32 {
+    match st.cfg.bar.start_folders.len() {
+        0 => 0.0,
+        n => HEAD + n.div_ceil(BOXES) as f32 * BOX,
     }
 }
 fn searching(st: &State) -> bool {
@@ -43,8 +70,8 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     let recent = if st.cfg.search.recent { st.recent.len().min(6).div_ceil(2) as f32 } else { 0.0 };
     // Pins, recent files and the beginning of all apps, so that it is clear there is more below.
     let apps = if listed(st).is_empty() { 0.0 } else { 34.0 + 2.4 * TILE };
-    let list = 30.0 + pins * TILE + if recent > 0.0 { 34.0 + recent * 48.0 } else { 0.0 } + apps;
-    (640.0, (PAD + 48.0 + 12.0 + list + 10.0 + 40.0 + PAD).min(ctx.h - 24.0))
+    let list = boxes(st).min(HEAD + 2.0 * BOX) + HEAD + pins * TILE + if recent > 0.0 { 34.0 + recent * 48.0 } else { 0.0 } + apps;
+    (640.0, (PAD + 48.0 + 12.0 + list + 10.0 + 40.0 + PAD).min(crate::layout::room(ctx)))
 }
 
 pub fn draw(ui: &mut Ui) {
@@ -58,10 +85,16 @@ pub fn draw(ui: &mut Ui) {
     }
     let mut foot = a.cut_bottom(40.0);
     a.cut_bottom(10.0);
-    let list = 30.0
-        + pinned(st).len().div_ceil(COLS).max(1) as f32 * TILE
+    let list = boxes(st)
+        + HEAD
+        + grid(pinned(st).len())
         + if recent(st) > 0 { 34.0 + recent(st).div_ceil(2) as f32 * 48.0 } else { 0.0 }
         + if listed(st).is_empty() { 0.0 } else { 34.0 + listed(st).len().div_ceil(COLS) as f32 * TILE };
+    let list = match open(st) {
+        Some((_, f)) if st.arrange => NAME + grid(f.apps.len()) + HEAD + grid(others(st, f).count()),
+        Some((_, f)) => NAME + grid(f.apps.len()),
+        None => list,
+    };
     ui.out.body = Some((a, list));
 
     let me = foot.cut_left(260.0);
@@ -98,11 +131,111 @@ fn tile(ui: &mut Ui, r: Rect, id: &str) {
     ui.picture(&IconRef::App(key.into()), rect(q.cx() - 20.0, q.y + 12.0, 40.0, 40.0));
     ui.center(&name, rect(q.x + 5.0, q.bottom() - 28.0, q.w - 10.0, 20.0), 12.0, 400, ui.c.text);
 }
+/// An app while a folder is being arranged: a click puts it in or takes it out.
+fn choice(ui: &mut Ui, r: Rect, id: &str, folder: usize, inside: bool) {
+    tile(ui, r, id);
+    let (c, name) = (ui.c, ui.st.app_name(id));
+    let act = if inside { Act::FolderTake(folder, id.into()) } else { Act::FolderPut(folder, id.into()) };
+    if let Some(s) = ui.out.spots.last_mut() {
+        s.label = format!("{}: {name}", if inside { tr("Remove") } else { tr("Add") });
+        (s.act, s.alt) = (act, Act::None);
+    }
+    let b = rect(r.cx() + 10.0, r.y + 9.0, 20.0, 20.0);
+    ui.p.fill(b, 10.0, if inside { c.bad } else { c.accent });
+    ui.p.icon(if inside { g::CLOSE } else { g::ADD }, b, 9.0, if inside { Color::WHITE } else { c.on_accent });
+}
+fn row_of_tiles<'x>(ui: &mut Ui, a: &mut Rect, ids: impl Iterator<Item = &'x str>, mut f: impl FnMut(&mut Ui, Rect, &str)) {
+    let ids: Vec<&str> = ids.collect();
+    for row in ids.chunks(COLS) {
+        for (id, r) in row.iter().zip(a.cut_top(TILE).columns(COLS, 0.0)) {
+            f(ui, r, id);
+        }
+    }
+}
+
+/// A folder from outside.
+fn folder(ui: &mut Ui, r: Rect, i: usize, f: &Folder) {
+    let (st, c) = (ui.st, ui.c);
+    let q = r.inset(5.0, 4.0);
+    let plate = rect(q.x, q.y, q.w, CELL * 3.0 + 14.0);
+    ui.p.fill(plate, 18.0, if c.dark { c.card } else { c.well });
+    ui.spot(q, &format!("{}: {}", tr("Folder"), f.name), 18.0, Act::Folder(Some(i))).alt = Act::Open(What::Menu(Menu::Folder(i)));
+    ui.center(&f.name, rect(q.x + 4.0, plate.bottom() + 3.0, q.w - 8.0, 20.0), 12.5, 600, c.text);
+    if f.apps.is_empty() {
+        ui.p.icon(g::ADD, plate, 20.0, c.faint);
+        return;
+    }
+    let cells = plate.center(CELL * 3.0, CELL * 3.0);
+    // The last place says how many more there are.
+    let more = f.apps.len() > INSIDE;
+    let seen = if more { INSIDE - 1 } else { INSIDE };
+    let cell = |k: usize| rect(cells.x + (k % 3) as f32 * CELL, cells.y + (k / 3) as f32 * CELL, CELL, CELL);
+    for (k, id) in f.apps.iter().take(seen).enumerate() {
+        let name = st.app_name(id);
+        let s = ui.spot(cell(k).inset(1.0, 1.0), &name, 10.0, Act::Launch(id.clone()));
+        (s.alt, s.tip) = (Act::Open(What::Menu(Menu::StartApp(id.clone()))), Some(name));
+        let key = st.cfg.bar.icons.get(id).unwrap_or(id);
+        ui.picture(&IconRef::App(key.clone()), cell(k).center(27.0, 27.0));
+    }
+    if more {
+        ui.center(&format!("+{}", f.apps.len() - seen), cell(seen), 13.0, 600, c.dim);
+    }
+}
+
+/// A folder from inside.
+fn inside(ui: &mut Ui, mut a: Rect, i: usize, f: &Folder) {
+    let (st, c) = (ui.st, ui.c);
+    let mut head = a.cut_top(NAME);
+    head.cut_bottom(8.0);
+    ui.icon_button(head.cut_left(38.0).center(34.0, 34.0), g::BACK, tr("Back"), Act::Folder(None));
+    head.cut_left(4.0);
+    let label = if st.arrange { tr("Done") } else { tr("Arrange") };
+    let w = ui.p.measure(label, 13.0, 600) + 36.0;
+    let done = head.cut_right(w).center(w, 32.0);
+    ui.button(done, None, label, if st.arrange { Kind::Primary } else { Kind::Normal }, Act::FolderArrange(i, !st.arrange));
+    if st.arrange {
+        ui.field(rect(head.x, head.cy() - 17.0, 280.0, 34.0), Field::FolderName, tr("Name of the folder"), None, 14.0);
+    } else {
+        ui.text(&f.name, head, 17.0, 600, c.text);
+    }
+    if f.apps.is_empty() {
+        ui.text(if st.arrange { tr("Click the apps below to put them in") } else { tr("Nothing here yet") }, a.cut_top(TILE).inset(6.0, 0.0), 13.0, 400, c.faint);
+    }
+    let ids = f.apps.iter().map(|s| s.as_str());
+    if !st.arrange {
+        return row_of_tiles(ui, &mut a, ids, tile);
+    }
+    row_of_tiles(ui, &mut a, ids, |ui, r, id| choice(ui, r, id, i, true));
+    ui.text(tr("Add apps"), a.cut_top(HEAD).inset(6.0, 0.0), 13.0, 600, c.dim);
+    row_of_tiles(ui, &mut a, others(st, f).map(|x| x.id.as_str()), |ui, r, id| choice(ui, r, id, i, false));
+}
 
 pub fn body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area();
-    ui.text(tr("Pinned"), a.cut_top(30.0).inset(6.0, 0.0), 13.0, 600, c.dim);
+    if let Some((i, f)) = open(st) {
+        return inside(ui, a, i, f);
+    }
+    let folders = &st.cfg.bar.start_folders;
+    let new = |ui: &mut Ui, head: &mut Rect| {
+        let w = ui.p.measure(tr("New folder"), 13.0, 600) + 44.0;
+        ui.button(head.cut_right(w).inset(0.0, 3.0), Some(g::ADD), tr("New folder"), Kind::Quiet, Act::FolderNew(None));
+    };
+    if !folders.is_empty() {
+        let mut head = a.cut_top(HEAD);
+        new(ui, &mut head);
+        ui.text(tr("Folders"), head.inset(6.0, 0.0), 13.0, 600, c.dim);
+        for (n, row) in folders.chunks(BOXES).enumerate() {
+            for (k, (f, r)) in row.iter().zip(a.cut_top(BOX).columns(BOXES, 0.0)).enumerate() {
+                folder(ui, r, n * BOXES + k, f);
+            }
+        }
+    }
+    let mut head = a.cut_top(HEAD);
+    if folders.is_empty() {
+        new(ui, &mut head);
+    }
+    ui.text(tr("Pinned"), head.inset(6.0, 0.0), 13.0, 600, c.dim);
     let pins = pinned(st);
     if pins.is_empty() {
         ui.text(tr("Right-click an app to pin it here"), a.cut_top(TILE).inset(6.0, 0.0), 13.0, 400, c.faint);

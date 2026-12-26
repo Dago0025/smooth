@@ -47,8 +47,8 @@ pub struct Cargo {
 /// Which island a panel grows out of, if it does.
 pub fn grows_from(w: &What) -> Option<Island> {
     match w {
-        What::Home | What::Start | What::Code | What::Clips | What::Shot | What::Update => Some(Island::Pill),
-        What::Quick(_) => Some(Island::Status),
+        // What the pill says for a moment. Panels to work in float above the bar, which stays as it is.
+        What::Code | What::Shot => Some(Island::Pill),
         _ => None,
     }
 }
@@ -370,7 +370,9 @@ impl Overlay {
                 What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
                 // Magnified apps reach above the bar.
                 What::Tip(_) => layout::above(st, cx.ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
-                _ => layout::above(st, cx.ctx, p.from, s, 10.0),
+                // Close, because the pointer goes there from the app.
+                What::Windows(_) => layout::above(st, cx.ctx, p.from, s, 10.0),
+                _ => layout::above(st, cx.ctx, p.from, s, layout::FLOAT),
             }
         };
         let slots = [(&mut self.pop, floating(&panel, false), edge), (&mut self.sheet, floating(&panel, true), (0.5, 0.5)), (&mut self.menu, menu, (0.0, 0.0)), (&mut self.tip, tip, edge)];

@@ -10,13 +10,13 @@ pub struct Entry {
 }
 
 const DAYS: [&[&str]; 7] = [
-    &["monday", "mon", "poniedziałek", "poniedzialek", "pon"],
-    &["tuesday", "tue", "wtorek", "wt"],
-    &["wednesday", "wed", "środa", "środę", "sroda", "srode", "śr"],
-    &["thursday", "thu", "czwartek", "czw"],
-    &["friday", "fri", "piątek", "piatek", "pt"],
-    &["saturday", "sat", "sobota", "sobotę", "sobote", "sob"],
-    &["sunday", "sun", "niedziela", "niedzielę", "niedziele", "nd"],
+    &["monday", "mon", "poniedziałek", "poniedzialek", "pon", "lunedì", "lunedi", "lun"],
+    &["tuesday", "tue", "wtorek", "wt", "martedì", "martedi"],
+    &["wednesday", "wed", "środa", "środę", "sroda", "srode", "śr", "mercoledì", "mercoledi"],
+    &["thursday", "thu", "czwartek", "czw", "giovedì", "giovedi", "gio"],
+    &["friday", "fri", "piątek", "piatek", "pt", "venerdì", "venerdi", "ven"],
+    &["saturday", "sat", "sobota", "sobotę", "sobote", "sob", "sabato", "sab"],
+    &["sunday", "sun", "niedziela", "niedzielę", "niedziele", "nd", "domenica", "dom"],
 ];
 
 fn time(tok: &str) -> Option<i64> {
@@ -39,7 +39,7 @@ fn time(tok: &str) -> Option<i64> {
         Some(_) => return None,
         None => h,
     };
-    ((0..24).contains(&h) && (0..60).contains(&m)).then_some(h * 60 + m)
+    ((0..24).contains(&h) && (0..60).contains(&m)).then(|| h * 60 + m)
 }
 
 pub fn parse(text: &str, today: Date) -> Option<Entry> {
@@ -62,7 +62,9 @@ pub fn parse(text: &str, today: Date) -> Option<Entry> {
                     continue;
                 }
             }
-            if let Some(m) = time(&low) {
+            // "alle 15", where the hour alone is enough because of the word before it.
+            let after = words.last().is_some_and(|w| ["alle", "ore"].contains(&w.to_lowercase().as_str()));
+            if let Some(m) = time(&low).or_else(|| time(&format!("{low}:00")).filter(|_| after)) {
                 minutes = Some(m);
                 drop_joiner(&mut words);
                 continue;
@@ -70,9 +72,9 @@ pub fn parse(text: &str, today: Date) -> Option<Entry> {
         }
         if day == today {
             let hit = match low.as_str() {
-                "today" | "dzisiaj" | "dziś" | "dzis" => Some(today),
-                "tomorrow" | "jutro" => Some(today.add(1)),
-                "pojutrze" => Some(today.add(2)),
+                "today" | "dzisiaj" | "dziś" | "dzis" | "oggi" => Some(today),
+                "tomorrow" | "jutro" | "domani" => Some(today.add(1)),
+                "pojutrze" | "dopodomani" => Some(today.add(2)),
                 _ => DAYS.iter().position(|n| n.contains(&low.as_str())).map(|wd| {
                     let ahead = (wd as i64 - today.weekday() as i64).rem_euclid(7);
                     today.add(if ahead == 0 { 7 } else { ahead })
@@ -91,7 +93,7 @@ pub fn parse(text: &str, today: Date) -> Option<Entry> {
 }
 
 fn drop_joiner(words: &mut Vec<&str>) {
-    if words.last().is_some_and(|w| ["at", "on", "o", "w", "we", "na", "@"].contains(&w.to_lowercase().as_str())) {
+    while words.last().is_some_and(|w| ["at", "on", "o", "w", "we", "na", "@", "alle", "all'", "ore", "di"].contains(&w.to_lowercase().as_str())) {
         words.pop();
     }
 }
@@ -113,9 +115,9 @@ pub fn duration(text: &str) -> Option<i64> {
             return Some(());
         }
         let k = match unit.as_str() {
-            "h" | "hr" | "hour" | "hours" | "godz" | "g" => 3600,
-            "m" | "min" | "mins" | "minutes" | "minut" => 60,
-            "s" | "sec" | "secs" | "sek" => 1,
+            "h" | "hr" | "hour" | "hours" | "godz" | "g" | "ora" | "ore" => 3600,
+            "m" | "min" | "mins" | "minutes" | "minut" | "minuto" | "minuti" => 60,
+            "s" | "sec" | "secs" | "sek" | "secondi" => 1,
             _ => return None,
         };
         let secs = (num.replace(',', ".").parse::<f64>().ok()? * k as f64).round();
@@ -158,6 +160,9 @@ mod tests {
         assert_eq!(p("Call Sam on Friday"), Some(("Call Sam".into(), t.add(1), None)));
         assert_eq!(p("Obiad w czwartek 12.00"), Some(("Obiad".into(), t.add(7), Some(720))));
         assert_eq!(p("Buy 2 tickets"), Some(("Buy 2 tickets".into(), t, None)));
+        assert_eq!(p("Dentista domani alle 15"), Some(("Dentista".into(), t.add(1), Some(900))));
+        assert_eq!(p("Riunione venerdì alle ore 9:30"), Some(("Riunione".into(), t.add(1), Some(570))));
+        assert_eq!(p("Comprare 2 biglietti"), Some(("Comprare 2 biglietti".into(), t, None)));
         assert_eq!(p("15:00"), None);
         assert_eq!(p("  "), None);
     }

@@ -13,7 +13,7 @@ use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, Config, Edge, Glass, Hide, Island, Lang, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
-use smooth_core::i18n::tr;
+use smooth_core::i18n::{tr, Tongue};
 use smooth_core::release::{Memory, News, Version};
 use smooth_core::stash::StashKind;
 use smooth_core::store::{self, KeptTimer};
@@ -68,6 +68,7 @@ pub enum Tick {
     Rescan,
     Weather,
     Calendars,
+    Google,
     Github,
     Limits,
     Agents,
@@ -156,6 +157,9 @@ pub struct App {
     pub dirty: u32,
     timers: Vec<(Tick, Instant)>,
     pub unsaved: Unsaved,
+    /// Events by where they come from: addresses, and Google.
+    calendars: [Vec<smooth_core::ics::Event>; 2],
+    google_at: Option<Instant>,
     lister: wins::Lister,
     walls: HashMap<isize, Rc<Bitmap>>,
     /// How full each limit was at the last look: account, limit, length.
@@ -269,6 +273,8 @@ impl App {
             dirty: topic::ALL,
             timers: vec![],
             unsaved: Unsaved::default(),
+            calendars: Default::default(),
+            google_at: None,
             lister: wins::Lister::default(),
             walls: HashMap::new(),
             used_up: HashMap::new(),
@@ -324,7 +330,7 @@ impl App {
         a.wallpaper();
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
+        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Google, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
         a.arrived();
@@ -619,6 +625,13 @@ impl App {
                     self.after(Tick::Calendars, 30 * 60_000);
                 }
             }
+            Tick::Google => {
+                self.google_at = Some(Instant::now());
+                crate::google::fetch(&self.link, self.st.cfg.feeds.google.clone());
+                if !self.st.google.accounts.is_empty() {
+                    self.after(Tick::Google, 10 * 60_000);
+                }
+            }
             Tick::Github => {
                 if !self.st.cfg.feeds.github.is_empty() {
                     jobs::github(&self.link, &self.st.cfg.feeds.github);
@@ -708,7 +721,7 @@ impl App {
             Ev::Resumed => {
                 self.after(Tick::Display, 800);
                 self.after(Tick::Minute, 0);
-                for t in [Tick::Weather, Tick::Calendars, Tick::Github] {
+                for t in [Tick::Weather, Tick::Calendars, Tick::Google, Tick::Github] {
                     self.later(t, 8000);
                 }
                 let _ = self.to.net.send(net::Cmd::Refresh);
@@ -958,6 +971,7 @@ impl App {
                         c.bar.pins = bar.or(c.bar.pins.take());
                     });
                 }
+                self.set(|c| c.bar.start_folders.iter_mut().for_each(|f| f.apps.retain(|a| *a != id)));
                 self.windows();
                 self.refresh_search();
                 self.dirty |= topic::APPS | topic::SEARCH | topic::ICONS;
@@ -1000,9 +1014,10 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Msg::Events(v) => {
-                st.events = v;
-                self.dirty |= topic::AGENDA;
+                self.calendars[0] = v;
+                self.all_events();
             }
+            Msg::Google(n) => self.google(n),
             Msg::Github(v) => {
                 st.github = v;
                 self.dirty |= topic::GITHUB;
@@ -1067,10 +1082,11 @@ impl App {
     /// Everything about how it looks: language, colours, motion.
     pub fn look(&mut self) {
         let (cfg, sys) = (&self.st.cfg, self.st.look);
-        smooth_core::i18n::set_polish(match cfg.general.language {
-            Lang::Auto => sys.polish,
-            Lang::En => false,
-            Lang::Pl => true,
+        smooth_core::i18n::speak(match cfg.general.language {
+            Lang::Auto => sys.tongue,
+            Lang::En => Tongue::English,
+            Lang::Pl => Tongue::Polish,
+            Lang::It => Tongue::Italian,
         });
         let dark = match cfg.look.theme {
             Theme::Dark => true,
@@ -1244,7 +1260,61 @@ impl App {
         let mend = |v: &[String]| smooth_core::tasks::mend(v, &st.shortcuts, &apps);
         let (bar, start) = (st.cfg.bar.pins.as_deref().map(mend), st.cfg.bar.start_pins.as_deref().map(mend));
         st.taskbar_pins = mend(&st.taskbar_pins);
-        self.set(|c| (c.bar.pins, c.bar.start_pins) = (bar, start));
+        let folders: Vec<_> = st.cfg.bar.start_folders.iter().map(|f| smooth_core::config::Folder { name: f.name.clone(), apps: mend(&f.apps) }).collect();
+        self.set(|c| (c.bar.pins, c.bar.start_pins, c.bar.start_folders) = (bar, start, folders));
+    }
+
+    fn all_events(&mut self) {
+        let mut v = self.calendars.concat();
+        v.sort_by_key(|e| e.start);
+        self.st.events = v;
+        self.dirty |= topic::AGENDA;
+    }
+    fn google(&mut self, n: crate::google::News) {
+        use crate::google::News;
+        self.dirty |= topic::AGENDA | topic::VIEW;
+        match n {
+            News::Accounts(ready, accounts) => {
+                let left = |c: &smooth_core::google::Calendar| accounts.iter().any(|a| a.0 == c.account);
+                if !self.st.google.calendars.iter().all(left) {
+                    // Somebody has signed out: nothing of theirs stays until the next look.
+                    self.st.google.calendars.retain(left);
+                    self.calendars[1].clear();
+                    self.all_events();
+                    self.later(Tick::Google, 0);
+                }
+                if !accounts.is_empty() {
+                    self.after(Tick::Google, 10 * 60_000);
+                }
+                (self.st.google.ready, self.st.google.accounts) = (ready, accounts);
+            }
+            News::Calendars(calendars, events) => {
+                self.st.google.calendars = calendars;
+                self.calendars[1] = events;
+                self.all_events();
+            }
+            News::SignedIn(email) => {
+                self.st.google.waiting = false;
+                self.say("Google Calendar", &tr("Connected: {}").replace("{}", &email));
+                if self.st.google.accounts.is_empty() && self.st.cfg.feeds.new_events.is_empty() {
+                    self.set(|c| c.feeds.new_events = email);
+                }
+                self.later(Tick::Google, 0);
+            }
+            News::NotSignedIn(why) => {
+                self.st.google.waiting = false;
+                if let Some(e) = why {
+                    self.say(tr("Could not connect"), &e);
+                }
+            }
+            News::Added => self.later(Tick::Google, 0),
+            News::NotAdded(e, why) => {
+                self.say(tr("Google did not take it, so it is kept on this PC"), &why);
+                self.st.own.push(e);
+                self.unsaved.own = true;
+                self.after(Tick::Save, 500);
+            }
+        }
     }
 
     /// Read the list of windows and match them with apps.
@@ -1515,6 +1585,7 @@ impl App {
             What::Start => {
                 self.st.drafts.insert(Field::Search, TextBox::default());
                 (self.st.results, self.st.selected) = (vec![], 0);
+                (self.st.folder, self.st.arrange) = (None, false);
                 self.set_field(Some(Field::Search));
                 self.refresh_apps();
                 if self.st.cfg.search.recent {
@@ -1525,6 +1596,10 @@ impl App {
             What::Home => {
                 self.st.day = self.st.today();
                 self.st.now = util::local_now();
+                // Something may have been added on the phone a moment ago.
+                if !self.st.google.accounts.is_empty() && self.google_at.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+                    self.later(Tick::Google, 0);
+                }
             }
             What::Quick(q) => {
                 self.st.mode = power::mode();
@@ -1936,8 +2011,12 @@ impl App {
             self.later(Tick::Weather, 0);
         }
         if was.feeds.calendars != now.feeds.calendars {
-            self.st.events.clear();
+            self.calendars[0].clear();
+            self.all_events();
             self.later(Tick::Calendars, 0);
+        }
+        if was.feeds.google != now.feeds.google {
+            self.later(Tick::Google, 300);
         }
         if was.alerts.agents != now.alerts.agents {
             self.after(Tick::Agents, 0);

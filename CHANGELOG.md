@@ -3,6 +3,22 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.5.0
+
+### New
+
+- Google Calendar: sign in with one or several accounts under *Settings → Weather and accounts*. Every calendar has its colour and its
+  own switch, and what you add in the home panel can go straight to Google.
+- Events with a Meet, Zoom or Teams address have a button to join, in the calendar and in the pill shortly before they start.
+- Folders in Start. Each is a box with its first nine apps in view: click one to start it, or the box to open the folder. A right click on an app
+  puts it in one.
+- Italian, also for what you type: “dentista domani alle 15”.
+
+### Better
+
+- The home panel, Start, the clipboard list and the quick settings float above the bar instead of growing out of it.
+- On low screens the lists in the home panel give way, so that the calendar can be seen whole.
+
 ## 0.4.1
 
 ### Fixed

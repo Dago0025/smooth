@@ -11,6 +11,10 @@ use smooth_core::{rect, Rect};
 const W: f32 = 456.0;
 const PAD: f32 = 18.0;
 const LIST: f32 = 186.0;
+/// On a low screen the list gives way, so that the calendar can be seen whole.
+fn list_height(st: &State, ctx: Ctx) -> f32 {
+    (LIST - (full(st) - crate::layout::room(ctx)).max(0.0)).max(76.0)
+}
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
@@ -39,6 +43,10 @@ fn agenda_height(st: &State) -> f32 {
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
+    let less = if tab(st).is_some() { LIST - list_height(st, ctx) } else { 0.0 };
+    (W, (full(st) - less).min(crate::layout::room(ctx)))
+}
+fn full(st: &State) -> f32 {
     let h = &st.cfg.home;
     let mut y = PAD + 50.0 + 12.0;
     if h.media && st.track.is_some() {
@@ -53,7 +61,7 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     if h.calendar {
         y += 34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0 + PAD - 4.0;
     }
-    (W, y.min(ctx.h - 24.0))
+    y
 }
 
 pub fn draw(ui: &mut Ui) {
@@ -100,7 +108,7 @@ pub fn draw(ui: &mut Ui) {
             .collect();
         ui.segments(a.cut_top(36.0), &items);
         a.cut_top(10.0);
-        let mut list = a.cut_top(LIST);
+        let mut list = a.cut_top(list_height(st, ui.ctx));
         a.cut_top(10.0);
         if on == Tab::Todo {
             ui.field(list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
@@ -353,9 +361,10 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
                 c.text
             };
             ui.center(&d.d.to_string(), rect(q.x, q.y - 1.0, q.w, q.h - 4.0), 13.5, 600, col);
-            for k in 0..st.agenda(d).len().min(3) {
-                let n = st.agenda(d).len().min(3) as f32;
-                ui.p.circle(q.cx() + (k as f32 - (n - 1.0) / 2.0) * 5.0, q.bottom() - 6.5, 1.7, if on { c.on_accent } else { c.accent });
+            let there = st.agenda(d);
+            let n = there.len().min(3) as f32;
+            for (k, e) in there.iter().take(3).enumerate() {
+                ui.p.circle(q.cx() + (k as f32 - (n - 1.0) / 2.0) * 5.0, q.bottom() - 6.5, 1.7, if on { c.on_accent } else { e.color.unwrap_or(c.accent) });
             }
             ui.spot(q, &long_date(d), 12.0, Act::Day(d)).role = Role::Radio(on);
         }
@@ -365,17 +374,27 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     if list.is_empty() {
         ui.text(tr("Nothing planned"), a.cut_top(40.0).inset(4.0, 0.0), 13.0, 400, c.dim);
     }
-    for (i, (start, end, title, place, own)) in list.iter().take(4).enumerate() {
+    for (i, e) in list.iter().take(4).enumerate() {
+        let (Entry { title, place, own, .. }, start, end) = (e, e.start, e.end);
         let mut r = a.cut_top(40.0).inset(0.0, 2.0);
         ui.p.fill(r, 11.0, c.card);
-        let all_day = end - start >= 86400 || minutes(*start) == 0 && (own.is_some() || end > start && minutes(*end) == 0);
-        let past = if all_day { st.day < today } else { *end.max(start) < st.now };
-        ui.p.fill(rect(r.x + 7.0, r.y + 8.0, 3.0, r.h - 16.0), 1.5, if past { c.faint } else { c.accent });
+        let all_day = end - start >= 86400 || minutes(start) == 0 && (own.is_some() || end > start && minutes(end) == 0);
+        let past = if all_day { st.day < today } else { end.max(start) < st.now };
+        ui.p.fill(rect(r.x + 7.0, r.y + 8.0, 3.0, r.h - 16.0), 1.5, if past { c.faint } else { e.color.unwrap_or(c.accent) });
+        if !e.link.is_empty() {
+            ui.spot(r, &format!("{title}. {}", tr("Open in Google Calendar")), 11.0, Act::Url(e.link.clone()));
+        }
         r.cut_left(18.0);
-        let when = if all_day { tr("All day").to_string() } else { clock(minutes(*start), st.h24()) };
+        let when = if all_day { tr("All day").to_string() } else { clock(minutes(start), st.h24()) };
         ui.text(&when, r.cut_left(62.0), 12.5, 600, c.dim);
         if let Some(k) = own {
             ui.icon_button(r.cut_right(32.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), Act::EventDelete(*k));
+        }
+        if !e.meet.is_empty() && !past {
+            let w = ui.p.measure(tr("Join"), 12.5, 600) + 42.0;
+            let b = r.cut_right(w + 5.0).center(w, 26.0);
+            ui.button(b, Some(g::VIDEO), tr("Join"), if start <= st.now + 600 { Kind::Primary } else { Kind::Normal }, Act::Url(e.meet.clone())).label = format!("{}: {title}", tr("Join"));
+            r.cut_right(4.0);
         }
         if i == 3 && list.len() > 4 {
             ui.right(&format!("+{}", list.len() - 4), r.cut_right(34.0).inset(6.0, 0.0), 12.0, 600, c.dim);
@@ -388,5 +407,12 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     }
     a.cut_top(8.0);
     let hint = if st.day == today { tr("Add to today: lunch 13:00") } else { tr("Add to this day: lunch 13:00") };
-    ui.field(a.cut_top(40.0), Field::Agenda, hint, Some(g::ADD), 13.0);
+    let line = a.cut_top(40.0);
+    ui.field(line, Field::Agenda, hint, Some(g::ADD), 13.0);
+    // Where it will go.
+    if let Some(t) = st.target().filter(|_| st.draft(Field::Agenda).is_empty()) {
+        let w = ui.p.measure(&t.name, 11.5, 400).min(110.0);
+        ui.p.circle(line.right() - w - 24.0, line.cy(), 3.5, t.color.unwrap_or(c.accent));
+        ui.right(&t.name, rect(line.right() - w - 16.0, line.y, w + 2.0, line.h), 11.5, 400, c.faint);
+    }
 }

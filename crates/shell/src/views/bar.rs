@@ -683,7 +683,16 @@ fn pill(f: &mut Flow, st: &State) {
             f.add(w, |ui, r| ui.text(&e.title, r, 13.0, 600, c.text));
             f.gap(8.0);
             f.text(&if min > 0 { format!("{} {min} min", tr("in")) } else { tr("now").to_string() }, 12.5, 400, c.dim);
-            f.gap(18.0);
+            if !e.meet.is_empty() && min <= 10 {
+                f.gap(12.0);
+                let w = f.sh.measure(tr("Join"), 13.0, 600, None).0.ceil() + 44.0;
+                f.add(w, |ui, r| {
+                    ui.button(r.center(w, 30.0), Some(g::VIDEO), tr("Join"), Kind::Primary, Act::Url(e.meet.clone())).label = format!("{}: {}", tr("Join"), e.title);
+                });
+                f.gap(8.0);
+            } else {
+                f.gap(18.0);
+            }
         }
     }
 }

@@ -32,7 +32,7 @@ Each monitor has a pair of windows covering all of it:
 - the **showing** window has no redirection bitmap, holds the tree of visuals and lets every click through;
 - the **input** window is invisible and has a region cut to the islands and panels, so clicks elsewhere reach whatever is below.
 
-One pair per screen, however many islands there are, is what makes a pill able to grow into a panel without any window being
+One pair per screen, however many islands there are, is what lets a pill grow, or a panel open above it, without any window being
 resized. Neither window ever takes part in Alt+Tab, Win+Tab or “show desktop”.
 
 Above the painted content come live window pictures from the window manager (`compose/thumbs.rs`).
@@ -216,6 +216,20 @@ is shown instead.
 The same text can say where a click leads. An address that anybody can open is opened; what only the sender understands is not guessed at, and the app
 comes forward instead. A message never puts a window away, as a click on the icon does.
 
+## Panels
+
+What the pill says for a moment (a login code, a screenshot) grows out of it. Panels to work in float above the bar with a gap (`layout::FLOAT`), and the
+bar stays as it is. `layout::room` says how high they can be, so that even the tallest does not touch it.
+
+## Google Calendar
+
+`core/google.rs` knows what is asked and what the answers mean, `shell/google.rs` does the asking. Signing in is the way RFC 8252 describes for programs on a
+computer: the browser, a code sent to a port of this computer that is open only meanwhile, a `state` nobody can guess, and PKCE. Everybody brings
+a client of their own, because a secret in an open program is none and a shared quota would be everybody's problem.
+
+The permission lasts, so it is encrypted (`util::seal`); the tokens made from it live an hour and are never written down. If Google says `invalid_grant`, the
+account is shown as signed out and its last copy stays. If an event cannot be added, it becomes an ordinary one of this computer: nothing that was typed is lost.
+
 ## Uninstalling
 
 Windows has a list of apps and a list of uninstallers, and nothing that ties one to the other. `core/removal.rs` does, by the name without its
@@ -259,6 +273,8 @@ In `%LOCALAPPDATA%\Smooth` (or the folder in `SMOOTH_HOME`):
 | `todos.json`, `events.json`, `stash.json`, `screen.json` | your data |
 | `stash` | the pictures that were copied |
 | `taskbar.txt` | there only while the taskbar is hidden |
+| `google.bin` | the key and the permissions for Google Calendar, encrypted for this user by Windows |
+| `calendars` | the last copy of every calendar, for times without a network |
 | `timer.json` | there only during an update: the timer that was running |
 | `update.json` | which version ran last, and which one you have been told about |
 | `claude.json` | the last plan limits Claude Code reported |

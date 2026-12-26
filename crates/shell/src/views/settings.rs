@@ -189,7 +189,7 @@ fn rows(l: &mut List, p: Page) {
     match p {
         Page::General => {
             l.section(tr("Basics"));
-            l.pick(tr("Language"), "", picks!(cfg.general.language, general.language; tr("Automatic") => Lang::Auto, "English" => Lang::En, "Polski" => Lang::Pl));
+            l.pick(tr("Language"), "", picks!(cfg.general.language, general.language; tr("Automatic") => Lang::Auto, "English" => Lang::En, "Polski" => Lang::Pl, "Italiano" => Lang::It));
             l.field(tr("What to call you"), "", Field::Name, st.user.split(' ').next().unwrap_or(""));
             l.pick(tr("Size"), "", picks!(cfg.general.size, general.size; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger));
             l.pick(tr("Clock"), "", picks!(cfg.general.clock, general.clock; tr("Automatic") => Clock::Auto, "24 h" => Clock::H24, "12 h" => Clock::H12));
@@ -398,7 +398,8 @@ fn rows(l: &mut List, p: Page) {
                 }
             }
             l.pick(tr("Units"), "", picks!(cfg.weather.units, weather.units; "°C" => Units::Celsius, "°F" => Units::Fahrenheit));
-            l.section(tr("Calendars"));
+            google(l);
+            l.section(tr("Other calendars"));
             for (i, u) in cfg.feeds.calendars.iter().enumerate() {
                 l.button(
                     &short_url(u),
@@ -420,7 +421,7 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("There is no account and no tracking. Notes, codes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
             l.section(tr("What goes online"));
-            l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
+            l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), Google Calendar with the accounts you connect, calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::About => {
@@ -440,6 +441,65 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("Free software under the GPL 3.0 licence. An independent project, not connected with Microsoft."));
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
         }
+    }
+}
+
+/// Signing in to Google, what is shown, and where new events go.
+fn google(l: &mut List) {
+    let st = l.ui.st;
+    let now = &st.google;
+    l.section("Google Calendar");
+    if !now.ready {
+        l.note(tr("To connect, Google wants a key of your own, made once: 1. in Google Cloud switch on the Google Calendar API; 2. under Clients create one of the kind “Desktop app”; 3. download its JSON file and put its path here, or the text in it. If the audience is External, publish the app, or Google asks again every week."));
+        l.button("Google Cloud", tr("Where the key is made"), tr("Open"), Act::Url(smooth_core::google::CONSOLE.into()));
+        return l.field(tr("Key"), tr("Path of the JSON file; it is kept encrypted"), Field::GoogleClient, "client_secret_….json");
+    }
+    for (email, broken) in &now.accounts {
+        if *broken {
+            l.button(email, tr("Google no longer lets us in"), tr("Sign in again"), Act::GoogleSignIn);
+        }
+        l.button(
+            if *broken { tr("Sign out") } else { email },
+            if *broken { email } else { tr("Refreshes every ten minutes and when you open the panel") },
+            tr("Remove"),
+            Act::GoogleSignOut(email.clone()),
+        );
+    }
+    if now.waiting {
+        l.button(tr("Waiting for the browser…"), tr("Say there which account it should be"), tr("Cancel"), Act::GoogleStop);
+    } else {
+        l.button(
+            if now.accounts.is_empty() { tr("Your account") } else { tr("Another account") },
+            tr("Opens the browser; the password stays with Google"),
+            tr("Sign in with Google"),
+            Act::GoogleSignIn,
+        );
+    }
+    if now.accounts.is_empty() {
+        return l.button(tr("Key"), tr("Kept encrypted on this PC"), tr("Remove"), Act::GoogleForget);
+    }
+    if !now.calendars.is_empty() {
+        l.section(tr("Shown calendars"));
+    }
+    let several = now.accounts.len() > 1;
+    for k in &now.calendars {
+        let on = st.cfg.feeds.google.get(&k.id).copied().unwrap_or(k.selected || k.primary);
+        let id = k.id.clone();
+        l.switch(
+            &k.name,
+            if several { &k.account } else { "" },
+            on,
+            Act::Set(Rc::new(move |c| {
+                c.feeds.google.insert(id.clone(), !on);
+            })),
+        );
+    }
+    l.section(tr("New events go to"));
+    let here = st.target().is_none();
+    l.switch(tr("This PC only"), "", here, Act::Set(Rc::new(|c| c.feeds.new_events.clear())));
+    for k in now.calendars.iter().filter(|k| k.writable) {
+        let id = k.id.clone();
+        l.switch(&k.name, if several { &k.account } else { "" }, st.cfg.feeds.new_events == k.id, Act::Set(Rc::new(move |c| c.feeds.new_events = id.clone())));
     }
 }
 

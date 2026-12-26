@@ -46,7 +46,7 @@ choice!(MotionStyle { Springy, Calm });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
 choice!(Units { Celsius, Fahrenheit });
-choice!(Lang { Auto, En, Pl });
+choice!(Lang { Auto, En, Pl, It });
 choice!(Size { Normal, Small, Large, Larger });
 choice!(Engine { Google, DuckDuckGo, Bing, Brave });
 
@@ -172,6 +172,16 @@ pub struct Bar {
     pub hidden_apps: Vec<String>,
     pub icons: BTreeMap<String, String>,
     pub start_pins: Option<Vec<String>>,
+    /// Groups of apps in Start, before the pins.
+    pub start_folders: Vec<Folder>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Folder {
+    pub name: String,
+    /// App ids.
+    pub apps: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -229,6 +239,10 @@ pub struct Feeds {
     pub github: String,
     pub calendars: Vec<String>,
     pub clipboard: bool,
+    /// Which calendar of Google new events go to; empty: they stay on this computer.
+    pub new_events: String,
+    /// Calendars of Google the user has switched on or off. The others are shown if Google shows them.
+    pub google: BTreeMap<String, bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -295,6 +309,7 @@ impl Default for Bar {
             hidden_apps: vec![],
             icons: BTreeMap::new(),
             start_pins: None,
+            start_folders: vec![],
         }
     }
 }
@@ -325,7 +340,7 @@ impl Default for Games {
 }
 impl Default for Feeds {
     fn default() -> Self {
-        Self { github: String::new(), calendars: vec![], clipboard: true }
+        Self { github: String::new(), calendars: vec![], clipboard: true, new_events: String::new(), google: BTreeMap::new() }
     }
 }
 
@@ -390,6 +405,10 @@ impl Config {
         if !self.look.accent.is_empty() && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
+        for f in &mut self.bar.start_folders {
+            let mut seen = std::collections::HashSet::new();
+            f.apps.retain(|a| seen.insert(a.clone()));
+        }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
     }
@@ -407,6 +426,24 @@ impl Config {
     }
 }
 
+impl Bar {
+    /// Apps are in one folder at most, and what is in a folder is not pinned next to it as well. `pinned` is what
+    /// Start shows now, which may come from the taskbar.
+    pub fn put_in_folder(&mut self, i: usize, app: &str, mut pinned: Vec<String>) {
+        if i >= self.start_folders.len() {
+            return;
+        }
+        for f in &mut self.start_folders {
+            f.apps.retain(|a| a != app);
+        }
+        self.start_folders[i].apps.push(app.into());
+        if pinned.iter().any(|p| p == app) {
+            pinned.retain(|p| p != app);
+            self.start_pins = Some(pinned);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -416,7 +453,21 @@ mod tests {
         c.bar.icons.insert("app".into(), "C:\\x.png".into());
         c.weather.town = Some(Town { name: "Łódź".into(), region: "PL".into(), lat: 51.7, lon: 19.4 });
         c.bar.pins = Some(vec!["a".into()]);
+        c.bar.start_folders = vec![Folder { name: "Lavoro".into(), apps: vec!["a".into(), "b".into()] }, Folder::default()];
+        c.feeds.google.insert("me@example.com".into(), false);
+        c.feeds.new_events = "me@example.com".into();
         assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()), c);
+    }
+    #[test]
+    fn an_app_is_in_one_place() {
+        let mut b = Bar { start_folders: vec![Folder { name: "A".into(), apps: vec!["x".into(), "y".into()] }, Folder::default()], ..Default::default() };
+        b.put_in_folder(1, "x", vec!["x".into(), "z".into()]);
+        assert_eq!((&b.start_folders[0].apps, &b.start_folders[1].apps, &b.start_pins), (&vec!["y".to_string()], &vec!["x".to_string()], &Some(vec!["z".to_string()])));
+        b.start_pins = None;
+        b.put_in_folder(0, "q", vec!["z".into()]);
+        assert_eq!(b.start_pins, None, "the pins of the taskbar are still followed");
+        b.put_in_folder(9, "x", vec![]);
+        assert_eq!(b.start_folders[1].apps, ["x"]);
     }
     #[test]
     fn one_bad_value_costs_one_value() {
