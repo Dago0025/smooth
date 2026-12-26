@@ -180,6 +180,21 @@ fn length(v: &str) -> Option<i64> {
     (any && num.is_empty()).then_some(total)
 }
 
+/// What the calendar calls itself.
+pub fn name(text: &str) -> Option<String> {
+    let head = text.split("BEGIN:VEVENT").next()?.replace("\r\n", "\n").replace("\n ", "");
+    head.lines().filter_map(property).find(|p| p.0 == "X-WR-CALNAME").map(|p| unescape(p.2)).filter(|n| !n.is_empty())
+}
+/// Colours for calendars that do not say theirs, in the order they were added.
+pub fn color(i: usize) -> Color {
+    const ALL: [u32; 8] = [0x4f9cf9, 0xf4794e, 0x33b679, 0xb58af5, 0xf6bf26, 0xe67c9f, 0x26b8c4, 0xa9b665];
+    crate::color::rgb(ALL[i % ALL.len()])
+}
+/// Where Google shows a day, or its whole month.
+pub fn google_day(d: Date, month: bool) -> String {
+    format!("https://calendar.google.com/calendar/r/{}/{}/{}/{}", if month { "month" } else { "day" }, d.y, d.m, d.d)
+}
+
 /// Everything touching `from..to` (days, `to` excluded). `to_local` turns UTC seconds into local ones.
 pub fn events(text: &str, from: Date, to: Date, to_local: &dyn Fn(i64) -> i64) -> Vec<Event> {
     let unfolded = text.replace("\r\n", "\n").replace("\n ", "").replace("\n\t", "");
@@ -499,6 +514,12 @@ mod tests {
         for bad in ["P1M", "PT", "P", "-PT1H", "PT1H5", "PTXH"] {
             assert_eq!(len(&format!("DTSTART:20261222T090000\r\nDURATION:{bad}")), [0], "{bad}");
         }
+    }
+    #[test]
+    fn names() {
+        assert_eq!(name("BEGIN:VCALENDAR\r\nX-WR-CALNAME:Team\\, wor\r\n k\r\nBEGIN:VEVENT\r\nEND:VEVENT").as_deref(), Some("Team, work"));
+        assert_eq!(name("BEGIN:VCALENDAR\nBEGIN:VEVENT\nX-WR-CALNAME:no\nEND:VEVENT"), None);
+        assert_eq!(google_day(Date::new(2026, 12, 6), false), "https://calendar.google.com/calendar/r/day/2026/12/6");
     }
     #[test]
     fn meetings() {

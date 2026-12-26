@@ -126,7 +126,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
             v.push(hit(&f.name, tr("Folder in Start"), IconRef::Glyph(g::FOLDER), tr("Folder"), Act::Folder(Some(i)), s + 10));
         }
     }
-    let commands: [(&'static str, char, Act); 13] = [
+    let commands: [(&'static str, char, Act); 14] = [
         ("Settings", g::SETTINGS, Act::Open(What::Settings(Page::General))),
         ("Lock", g::LOCK, Act::Session(Session::Lock)),
         ("Sleep", g::MOON, Act::Session(Session::Sleep)),
@@ -139,6 +139,7 @@ pub fn results(st: &State, query: &str) -> Vec<Hit> {
         ("Clipboard", g::STASH, Act::Open(What::Clips)),
         ("Colour picker", g::PICKER, Act::ColorPicker),
         ("Task Manager", g::SPEED, Act::Url("taskmgr.exe".into())),
+        ("Google Calendar", g::CALENDAR, Act::Url("https://calendar.google.com/calendar/r".into())),
         ("Weather", g::SUN, Act::Open(What::Weather)),
     ];
     for (name, glyph, act) in commands {

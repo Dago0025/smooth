@@ -157,8 +157,9 @@ pub struct App {
     pub dirty: u32,
     timers: Vec<(Tick, Instant)>,
     pub unsaved: Unsaved,
-    /// Events by where they come from: addresses, and Google.
-    calendars: [Vec<smooth_core::ics::Event>; 2],
+    /// Events of the accounts of Google.
+    google_events: Vec<smooth_core::ics::Event>,
+    calendars_at: Option<Instant>,
     google_at: Option<Instant>,
     lister: wins::Lister,
     walls: HashMap<isize, Rc<Bitmap>>,
@@ -273,7 +274,8 @@ impl App {
             dirty: topic::ALL,
             timers: vec![],
             unsaved: Unsaved::default(),
-            calendars: Default::default(),
+            google_events: vec![],
+            calendars_at: None,
             google_at: None,
             lister: wins::Lister::default(),
             walls: HashMap::new(),
@@ -519,6 +521,10 @@ impl App {
         match t {
             Tick::Minute => {
                 self.st.now = util::local_now();
+                self.st.whole_day = false;
+                if !self.st.cfg.feeds.calendars.is_empty() && self.calendars_at.is_none_or(|t| t.elapsed() > Duration::from_secs(180)) {
+                    self.later(Tick::Calendars, 0);
+                }
                 self.dirty |= topic::CLOCK | topic::AGENDA;
                 self.power();
                 self.screen_time();
@@ -621,8 +627,9 @@ impl App {
             Tick::Calendars => {
                 let urls = self.st.cfg.feeds.calendars.clone();
                 if !urls.is_empty() {
+                    self.calendars_at = Some(Instant::now());
                     jobs::calendars(&self.link, urls);
-                    self.after(Tick::Calendars, 30 * 60_000);
+                    self.after(Tick::Calendars, 15 * 60_000);
                 }
             }
             Tick::Google => {
@@ -1013,8 +1020,18 @@ impl App {
                 st.towns = v;
                 self.dirty |= topic::VIEW;
             }
-            Msg::Events(v) => {
-                self.calendars[0] = v;
+            Msg::Calendar(f) => {
+                // It may have been removed meanwhile.
+                if !st.cfg.feeds.calendars.contains(&f.url) {
+                    return;
+                }
+                let old = st.feeds.entry(f.url).or_default();
+                let failed = if f.problem.is_some() { old.failed + 1 } else { 0 };
+                *old = Feed { name: f.name, events: f.events, problem: f.problem, failed };
+                if (1..=5).contains(&failed) {
+                    self.after(Tick::Calendars, 60_000 * failed as u64);
+                }
+                self.dirty |= topic::VIEW;
                 self.all_events();
             }
             Msg::Google(n) => self.google(n),
@@ -1265,7 +1282,17 @@ impl App {
     }
 
     fn all_events(&mut self) {
-        let mut v = self.calendars.concat();
+        let st = &self.st;
+        let mut v = self.google_events.clone();
+        for (i, url) in st.cfg.feeds.calendars.iter().enumerate() {
+            let google = url.starts_with("https://calendar.google.com/");
+            v.extend(st.feeds.get(url).into_iter().flat_map(|f| &f.events).map(|e| smooth_core::ics::Event {
+                color: Some(smooth_core::ics::color(i)),
+                // The file does not say where the event itself can be seen.
+                link: if google { smooth_core::ics::google_day(smooth_core::date::Date::of(e.start), false) } else { String::new() },
+                ..e.clone()
+            }));
+        }
         v.sort_by_key(|e| e.start);
         self.st.events = v;
         self.dirty |= topic::AGENDA;
@@ -1279,7 +1306,7 @@ impl App {
                 if !self.st.google.calendars.iter().all(left) {
                     // Somebody has signed out: nothing of theirs stays until the next look.
                     self.st.google.calendars.retain(left);
-                    self.calendars[1].clear();
+                    self.google_events.clear();
                     self.all_events();
                     self.later(Tick::Google, 0);
                 }
@@ -1290,7 +1317,7 @@ impl App {
             }
             News::Calendars(calendars, events) => {
                 self.st.google.calendars = calendars;
-                self.calendars[1] = events;
+                self.google_events = events;
                 self.all_events();
             }
             News::SignedIn(email) => {
@@ -2011,7 +2038,7 @@ impl App {
             self.later(Tick::Weather, 0);
         }
         if was.feeds.calendars != now.feeds.calendars {
-            self.calendars[0].clear();
+            self.st.feeds.retain(|u, _| now.feeds.calendars.contains(u));
             self.all_events();
             self.later(Tick::Calendars, 0);
         }

@@ -405,6 +405,9 @@ impl Config {
         if !self.look.accent.is_empty() && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
+        // Several addresses pasted at once were kept as one.
+        let mut seen = std::collections::HashSet::new();
+        self.feeds.calendars = self.feeds.calendars.iter().flat_map(|c| c.split_whitespace()).filter(|c| seen.insert(c.to_string())).map(str::to_string).collect();
         for f in &mut self.bar.start_folders {
             let mut seen = std::collections::HashSet::new();
             f.apps.retain(|a| seen.insert(a.clone()));
@@ -468,6 +471,11 @@ mod tests {
         assert_eq!(b.start_pins, None, "the pins of the taskbar are still followed");
         b.put_in_folder(9, "x", vec![]);
         assert_eq!(b.start_folders[1].apps, ["x"]);
+    }
+    #[test]
+    fn every_calendar_has_its_own_line() {
+        let c = Config::parse("[feeds]\ncalendars = [\"https://a/1 https://b/2\", \"https://a/1\"]\n");
+        assert_eq!(c.feeds.calendars, ["https://a/1", "https://b/2"]);
     }
     #[test]
     fn one_bad_value_costs_one_value() {

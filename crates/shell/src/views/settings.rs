@@ -142,6 +142,14 @@ impl List<'_, '_, '_> {
                 [title, sub].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect::<Vec<_>>().join(", ");
         }
     }
+    /// The same with a colour in front.
+    fn dotted(&mut self, col: smooth_core::color::Color, title: &str, sub: &str, label: &str, act: Act) {
+        let y = self.a.y;
+        self.button(title, sub, label, act);
+        if !self.dry {
+            self.ui.p.circle(self.a.x + 8.0, (y + self.a.y) / 2.0, 3.5, col);
+        }
+    }
     fn field(&mut self, title: &str, sub: &str, f: Field, hint: &str) {
         let w = (self.a.w - 2.0 * ROW_PAD) * 0.36;
         if let Some(q) = self.row(title, sub, w) {
@@ -401,9 +409,16 @@ fn rows(l: &mut List, p: Page) {
             google(l);
             l.section(tr("Other calendars"));
             for (i, u) in cfg.feeds.calendars.iter().enumerate() {
-                l.button(
-                    &short_url(u),
-                    tr("Refreshes every half hour"),
+                let f = st.feeds.get(u);
+                let about = match f {
+                    None => tr("Loading…").to_string(),
+                    Some(Feed { problem: Some(e), .. }) => format!("{}: {e}", tr("Cannot be read")),
+                    Some(f) => plural(f.events.len() as u64, "event", "events", ["wydarzenie", "wydarzenia", "wydarzeń"]),
+                };
+                l.dotted(
+                    smooth_core::ics::color(i),
+                    f.and_then(|f| f.name.as_deref()).unwrap_or(&short_url(u)),
+                    &about,
                     tr("Remove"),
                     Act::Set(Rc::new(move |c| {
                         if i < c.feeds.calendars.len() {
@@ -413,6 +428,7 @@ fn rows(l: &mut List, p: Page) {
                 );
             }
             l.field(tr("Add a calendar"), tr("Private .ics address from Google, Outlook or Apple"), Field::Calendar, "https://…");
+            l.note(tr("Paste one address after the other, or several at once with spaces between them, and press Enter. These calendars can only be read: what you add in Smooth stays on this PC."));
             l.section(tr("Accounts"));
             l.field("GitHub", tr("Shows public contributions of this user"), Field::Github, tr("User name"));
         }

@@ -142,7 +142,7 @@ else talks to the network only once you switch it on:
 | Weather | what you type to find your town, then its coordinates, to [Open-Meteo](https://open-meteo.com) |
 | GitHub activity | your public contributions page, once you enter a user name |
 | Google Calendar | the calendars and events of the accounts you connect, from and to Google |
-| Other calendars | the `.ics` addresses you add |
+| Other calendars | the `.ics` addresses you add, every quarter of an hour and when the panel opens |
 | AI plan limits | the `https://` addresses you add, if any |
 
 Login codes are found by looking at notifications on your computer, and stay there. The clipboard list, pictures included, is

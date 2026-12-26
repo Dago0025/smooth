@@ -89,6 +89,31 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.tab = Tab::Todo;
             What::Home
         }
+        "busy" | "busy-whole" => {
+            st.whole_day = name.ends_with("whole");
+            let day = st.day;
+            st.events.extend((0..22).map(|i| Event {
+                title: format!("Call {}", i + 1),
+                start: day.at(480 + i * 25),
+                end: day.at(500 + i * 25),
+                color: Some(smooth_core::ics::color(i as usize)),
+                ..Default::default()
+            }));
+            What::Home
+        }
+        "feeds" => {
+            let url = |i: usize| format!("https://calendar.google.com/{i}");
+            st.cfg.feeds.calendars = (0..4).map(url).collect();
+            let feed = |name: &str, n, problem: Option<&str>| Feed {
+                name: Some(name.into()).filter(|n: &String| !n.is_empty()),
+                events: vec![Event::default(); n],
+                problem: problem.map(str::to_string),
+                failed: 0,
+            };
+            st.feeds = [(url(0), feed("Lavoro", 128, None)), (url(1), feed("Team", 1, None)), (url(2), feed("", 0, Some("HTTP 404")))].into();
+            st.google = google(false);
+            What::Settings(Page::Feeds)
+        }
         "notes" => {
             st.tab = Tab::Notes;
             What::Home

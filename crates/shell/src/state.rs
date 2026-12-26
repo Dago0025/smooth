@@ -203,6 +203,8 @@ pub enum Act {
     CopyCode,
     Day(Date),
     Month,
+    /// All of a day that does not fit below the calendar.
+    WholeDay(bool),
     EventDelete(usize),
     Field(Field),
     Submit(Field),
@@ -352,6 +354,16 @@ pub enum Pill {
     Idle,
 }
 
+/// A calendar at an address.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Feed {
+    pub name: Option<String>,
+    pub events: Vec<Event>,
+    pub problem: Option<String>,
+    /// How often in a row it has failed.
+    pub failed: u32,
+}
+
 /// One line of a day.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Entry {
@@ -422,6 +434,8 @@ pub struct State {
     /// From all calendars, in order.
     pub events: Vec<Event>,
     pub google: smooth_core::google::Status,
+    /// The calendars at addresses, by address.
+    pub feeds: HashMap<String, Feed>,
     pub own: Vec<OwnEvent>,
     pub todos: Vec<Todo>,
     pub stash: Stash,
@@ -439,6 +453,7 @@ pub struct State {
     pub tab: Tab,
     pub day: Date,
     pub month: bool,
+    pub whole_day: bool,
     pub drafts: BTreeMap<Field, TextBox>,
     pub field: Option<Field>,
     pub results: Vec<Hit>,
@@ -507,6 +522,7 @@ impl State {
             towns: vec![],
             events: vec![],
             google: Default::default(),
+            feeds: Default::default(),
             own: vec![],
             todos: vec![],
             stash: Default::default(),
@@ -522,6 +538,7 @@ impl State {
             tab: Tab::Stash,
             day: Date::of(now),
             month: false,
+            whole_day: false,
             drafts: Default::default(),
             field: None,
             results: vec![],

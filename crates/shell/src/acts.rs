@@ -280,6 +280,10 @@ impl App {
                 self.st.day = d;
                 self.dirty |= topic::VIEW;
             }
+            Act::WholeDay(on) => {
+                self.st.whole_day = on;
+                self.dirty |= topic::VIEW;
+            }
             Act::Month => {
                 self.st.month ^= true;
                 self.dirty |= topic::VIEW;
@@ -616,17 +620,14 @@ impl App {
                 }
             }
             Field::Calendar => {
-                let url = text.replacen("webcal://", "https://", 1);
-                if url.starts_with("http://") {
+                // Several can be pasted at once.
+                let urls: Vec<String> = text.split_whitespace().map(|u| u.replacen("webcal://", "https://", 1)).collect();
+                if urls.iter().any(|u| !u.starts_with("https://")) {
                     self.say(tr("Only addresses that start with https:// work"), "");
-                } else if url.starts_with("https://") {
+                } else if !urls.is_empty() {
                     clear(self);
-                    self.set_field(None);
-                    self.set(|c| {
-                        if !c.feeds.calendars.contains(&url) {
-                            c.feeds.calendars.push(url)
-                        }
-                    });
+                    // Another one can follow right away.
+                    self.set(|c| c.feeds.calendars.extend(urls));
                 }
             }
             Field::GoogleClient => {

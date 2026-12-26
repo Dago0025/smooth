@@ -10,6 +10,8 @@ those who use Smooth: what they will notice, in plain words.
 - Google Calendar: sign in with one or several accounts under *Settings → Weather and accounts*. Every calendar has its colour and its
   own switch, and what you add in the home panel can go straight to Google.
 - Events with a Meet, Zoom or Teams address have a button to join, in the calendar and in the pill shortly before they start.
+- Every calendar added by its address has a name, a colour of its own, and says in the settings how many events it has, or why it cannot be read.
+- A day shows all its events: the panel grows with them, and what does not fit is one click away. A button opens the day in Google Calendar.
 - Folders in Start. Each is a box with its first nine apps in view: click one to start it, or the box to open the folder. A right click on an app
   puts it in one.
 - Italian, also for what you type: “dentista domani alle 15”.
