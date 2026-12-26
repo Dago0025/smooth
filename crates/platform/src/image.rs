@@ -116,6 +116,52 @@ pub fn load(path: &str, max: u32) -> Result<Pixels> {
         copy_out(&f, &fr.cast()?, max)
     }
 }
+/// The same for a photo: turned the way the camera was held.
+pub fn upright(path: &str, max: u32) -> Result<(Pixels, (u32, u32))> {
+    unsafe {
+        let f = wic()?;
+        let d = f.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        let fr = d.GetFrame(0)?;
+        let turned = || -> Option<u16> {
+            let q = fr.GetMetadataQueryReader().ok()?;
+            // Where JPEG keeps it, and where the others do.
+            [w!("/app1/ifd/{ushort=274}"), w!("/ifd/{ushort=274}")].into_iter().find_map(|n| {
+                let mut v = Default::default();
+                q.GetMetadataByName(n, &mut v).ok()?;
+                u16::try_from(&v).ok()
+            })
+        };
+        let how = match turned().unwrap_or(1) {
+            2 => WICBitmapTransformFlipHorizontal,
+            3 => WICBitmapTransformRotate180,
+            4 => WICBitmapTransformFlipVertical,
+            5 => WICBitmapTransformOptions(WICBitmapTransformRotate90.0 | WICBitmapTransformFlipHorizontal.0),
+            6 => WICBitmapTransformRotate90,
+            7 => WICBitmapTransformOptions(WICBitmapTransformRotate270.0 | WICBitmapTransformFlipHorizontal.0),
+            8 => WICBitmapTransformRotate270,
+            _ => WICBitmapTransformRotate0,
+        };
+        let (mut w, mut h) = (0, 0);
+        fr.GetSize(&mut w, &mut h)?;
+        // An icon file holds several sizes, and its first is rarely the best.
+        if d.GetFrameCount()? > 1 && d.GetContainerFormat()? == GUID_ContainerFormatIco {
+            let p = load(path, max)?;
+            let size = (p.w, p.h);
+            return Ok((p, size));
+        }
+        let p = copy_out(&f, &fr.cast()?, max)?;
+        if how == WICBitmapTransformRotate0 {
+            return Ok((p, (w, h)));
+        }
+        // Turned after shrinking, which is less to turn.
+        let b = f.CreateBitmapFromMemory(p.w, p.h, &GUID_WICPixelFormat32bppPBGRA, p.w * 4, &p.bgra)?;
+        let t = f.CreateBitmapFlipRotator()?;
+        t.Initialize(&b, how)?;
+        let p = copy_out(&f, &t.cast()?, 0)?;
+        let aside = (p.w > p.h) != (w > h);
+        Ok((p, if aside { (h, w) } else { (w, h) }))
+    }
+}
 pub fn decode(bytes: &[u8], max: u32) -> Result<Pixels> {
     unsafe {
         let f = wic()?;

@@ -128,6 +128,15 @@ impl Gfx {
             Ok(out)
         }
     }
+    /// Draw an SVG that asks for `size`, `k` times as large. Windows knows shapes, but no text and no style sheets in them.
+    pub fn svg(&self, source: &[u8], size: (f32, f32), k: f32) -> Result<(u32, u32, Vec<u8>)> {
+        use windows::Win32::UI::Shell::SHCreateMemStream;
+        let stream = unsafe { SHCreateMemStream(Some(source)) }.ok_or(Error::from(windows::Win32::Foundation::E_OUTOFMEMORY))?;
+        let (w, h) = ((size.0 * k).ceil().max(1.0) as u32, (size.1 * k).ceil().max(1.0) as u32);
+        let mut drawn = Ok(());
+        let px = self.offscreen(w, h, k, |p| drawn = p.svg(&stream, size))?;
+        drawn.map(|()| (w, h, px))
+    }
 }
 
 /// A piece of painted content: one visual, one surface.

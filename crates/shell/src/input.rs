@@ -998,6 +998,8 @@ impl App {
                 self.st.sound.muted ^= true;
                 self.volume_shown();
             }
+            Key::Look => crate::look::want(crate::look::Want::Space),
+            Key::LookAway => crate::look::want(crate::look::Want::Away),
             Key::Switch(back) => {
                 if self.st.switch.is_empty() {
                     self.windows();
