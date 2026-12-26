@@ -61,6 +61,54 @@ pub fn face(xml: &str) -> Option<Face> {
     None
 }
 
+/// Programs people talk to each other with. What they say has a place of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chat {
+    WhatsApp,
+    Telegram,
+    GoogleChat,
+    Meet,
+}
+impl Chat {
+    pub fn name(self) -> &'static str {
+        match self {
+            Chat::WhatsApp => "WhatsApp",
+            Chat::Telegram => "Telegram",
+            Chat::GoogleChat => "Google Chat",
+            Chat::Meet => "Google Meet",
+        }
+    }
+}
+const SITES: [(&str, Chat); 5] =
+    [("web.whatsapp.com", Chat::WhatsApp), ("web.telegram.org", Chat::Telegram), ("chat.google.com", Chat::GoogleChat), ("meet.google.com", Chat::Meet), ("hangouts.google.com", Chat::GoogleChat)];
+
+/// Whether a notification is from one of them: from the program, from its page kept as an app, or from its page in a browser.
+/// `xml` may be empty when nobody knows it.
+pub fn chat(app: &str, aumid: &str, xml: &str) -> Option<Chat> {
+    let (app, id) = (app.trim().to_lowercase(), aumid.to_lowercase());
+    let either = |w: &str| app.contains(w) || id.contains(w);
+    if either("whatsapp") {
+        return Some(Chat::WhatsApp);
+    }
+    if either("telegram") || either("unigram") {
+        return Some(Chat::Telegram);
+    }
+    match app.as_str() {
+        "google chat" => return Some(Chat::GoogleChat),
+        "google meet" => return Some(Chat::Meet),
+        // Kept as an app they are often only called this.
+        "chat" if id.contains("_crx_") => return Some(Chat::GoogleChat),
+        "meet" if id.contains("_crx_") => return Some(Chat::Meet),
+        _ => {}
+    }
+    // A browser says in the last line which page it was, and in what it wants to be told after a click. A link to a
+    // meeting in the words themselves means nothing.
+    let last = lines(xml).pop().unwrap_or_default().to_lowercase();
+    let start = xml.find("<toast").map(|i| &xml[i + 6..]).and_then(|r| attr(&r[..end_of_tag(r)?], "launch")).unwrap_or_default();
+    let first = start.find("https://").map(|i| start[i + 8..].split(['/', '|', '#', '?', ':']).next().unwrap_or_default().to_lowercase()).unwrap_or_default();
+    SITES.iter().find(|(site, _)| first == *site || last == *site || last.ends_with(&format!(" {site}"))).map(|s| s.1)
+}
+
 /// Where a click on it leads, if that is an address anybody can open. Everything else in `launch` is
 /// for the program that sent it.
 pub fn link(xml: &str) -> Option<String> {
@@ -191,6 +239,29 @@ mod tests {
             r#"<toast activationType="protocol" launch="1a:b"/>"#,
         ] {
             assert_eq!(link(x), None, "{x}");
+        }
+    }
+    #[test]
+    fn knows_who_is_for_talking() {
+        let web = |launch: &str, last: &str| {
+            format!(r#"<toast launch="{launch}"><visual><binding><text>Ola</text><text>Hi, https://meet.google.com/abc</text><text placement="attribution">{last}</text></binding></visual></toast>"#)
+        };
+        for (app, id, xml, who) in [
+            ("WhatsApp", "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App", String::new(), Some(Chat::WhatsApp)),
+            ("Telegram Desktop", "Telegram.TelegramDesktop", String::new(), Some(Chat::Telegram)),
+            ("Unigram", "38833FF26BA1D.UnigramPreview_g9c9v27vpyspw!App", String::new(), Some(Chat::Telegram)),
+            ("Chat", "Chrome._crx_mdpkiolbdkhdjp.Default", String::new(), Some(Chat::GoogleChat)),
+            ("Google Meet", "Chrome._crx_kjgfgldnnf.Default", String::new(), Some(Chat::Meet)),
+            ("Google Chrome", "Chrome", web("0|0|Default|0|https://chat.google.com/|p#https://chat.google.com/#1", "x"), Some(Chat::GoogleChat)),
+            ("Google Chrome", "Chrome", web("", "web.whatsapp.com"), Some(Chat::WhatsApp)),
+            ("Firefox", "308046B0AF4A39CB", web("", "via meet.google.com"), Some(Chat::Meet)),
+            ("Google Chrome", "Chrome", web("0|0|Default|0|https://calendar.google.com/|p#1", "calendar.google.com"), None),
+            ("Google Chrome", "Chrome", web("0|0|Default|0|https://chat.google.com.example.com/|", "notchat.google.com"), None),
+            ("Mail", "mail", web("", "Chat with me"), None),
+            ("Chat", "somebody.else", String::new(), None),
+            ("", "", "<toast".into(), None),
+        ] {
+            assert_eq!(chat(app, id, &xml), who, "{app} {xml}");
         }
     }
     #[test]

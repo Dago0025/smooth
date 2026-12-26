@@ -558,3 +558,6 @@ Address of the script = Adres skryptu
 That is not the address = To nie ten adres
 It begins with https://script.google.com/ and ends with /exec = Zaczyna się od https://script.google.com/ i kończy na /exec
 Google wants a sign-in there: deploy the script for “Anyone” = Google wymaga logowania: wdróż skrypt z dostępem „Każdy”
+Chats = Czaty
+Chats apart = Osobne czaty
+No messages = Brak wiadomości

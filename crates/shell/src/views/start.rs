@@ -7,7 +7,8 @@ use smooth_core::i18n::tr;
 use smooth_core::{rect, Rect};
 
 const PAD: f32 = 18.0;
-const COLS: usize = 6;
+const W: f32 = 860.0;
+const COLS: usize = 8;
 const TILE: f32 = 92.0;
 pub const ROWS: usize = 7;
 const ROW: f32 = 50.0;
@@ -15,7 +16,7 @@ const ROW: f32 = 50.0;
 const CARD: f32 = 198.0;
 const LINE: f32 = 34.0;
 /// Folders stand next to each other as boxes; the first apps can be seen, and started, from outside.
-const BOXES: usize = 4;
+const BOXES: usize = 5;
 const BOX: f32 = 172.0;
 const CELL: f32 = 41.0;
 const INSIDE: usize = 9;
@@ -64,14 +65,14 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
         let list = (st.results.len().min(ROWS) as f32 * ROW).max(CARD + 3.0 * LINE);
         // Enough for any of them, so that it stays as it is while going through the list.
         let list = st.results.iter().take(ROWS).map(|h| CARD + h.more.len() as f32 * LINE).fold(list, f32::max);
-        return (800.0f32.min(ctx.w - 24.0), PAD + 48.0 + 12.0 + list + 12.0 + 20.0 + PAD);
+        return (W.min(ctx.w - 24.0), PAD + 48.0 + 12.0 + list + 12.0 + 20.0 + PAD);
     }
     let pins = pinned(st).len().div_ceil(COLS).clamp(1, 3) as f32;
     let recent = if st.cfg.search.recent { st.recent.len().min(6).div_ceil(2) as f32 } else { 0.0 };
     // Pins, recent files and the beginning of all apps, so that it is clear there is more below.
-    let apps = if listed(st).is_empty() { 0.0 } else { 34.0 + 2.4 * TILE };
+    let apps = if listed(st).is_empty() { 0.0 } else { 34.0 + 4.4 * TILE };
     let list = boxes(st).min(HEAD + 2.0 * BOX) + HEAD + pins * TILE + if recent > 0.0 { 34.0 + recent * 48.0 } else { 0.0 } + apps;
-    (640.0, (PAD + 48.0 + 12.0 + list + 10.0 + 40.0 + PAD).min(crate::layout::room(ctx)))
+    (W.min(ctx.w - 24.0), (PAD + 48.0 + 12.0 + list + 10.0 + 40.0 + PAD).min(crate::layout::room(ctx)))
 }
 
 pub fn draw(ui: &mut Ui) {

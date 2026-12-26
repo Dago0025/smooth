@@ -140,6 +140,10 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.google = google(false);
             What::Settings(Page::Feeds)
         }
+        "chats" => {
+            st.tab = Tab::Chats;
+            What::Home
+        }
         "notes" => {
             st.tab = Tab::Notes;
             What::Home
@@ -708,9 +712,14 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         at: utc - ago,
         face: None,
         link: None,
+        chat: smooth_core::toast::chat(app, "", ""),
     };
     st.notes = vec![
         note(1, "Mail", "MSEdge", "Olek Kowal", "Are we still on for tomorrow? I can bring the prints.", 240),
+        note(3, "WhatsApp", "", "Marta Conti", "Shall we meet at the station?", 60),
+        note(4, "Telegram Desktop", "", "Garden group", "Piotr: the seeds have arrived", 900),
+        note(5, "Google Chat", "", "Release", "The new build is ready to be tried", 2000),
+        note(6, "Google Meet", "", "Design review", "Somebody is waiting to be let in", 3100),
         note(2, "Calendar", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "Design review", "Starts in 15 minutes in the small room", 3000),
     ];
     st.code = Some(Code { digits: "482913".into(), from: "Messages".into(), copied: false, until: Instant::now() + Duration::from_secs(60) });

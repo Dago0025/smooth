@@ -277,9 +277,10 @@ impl App {
                 }
             }
             Act::NoteDismiss(id) => self.dismiss(id),
-            Act::NotesClear => {
-                let _ = self.to.notes.send(notify::Cmd::Clear);
-                self.st.notes.clear();
+            Act::NotesClear(tab) => {
+                let ids: Vec<u32> = self.st.notes_on(tab).map(|n| n.id).collect();
+                self.st.notes.retain(|n| !ids.contains(&n.id));
+                let _ = self.to.notes.send(notify::Cmd::RemoveAll(ids));
                 self.st.toast = None;
                 self.dirty |= topic::NOTES;
             }

@@ -578,3 +578,6 @@ Middle-click to close an app = Clic centrale per chiudere un'app
 Closes all its windows instead of opening a new one = Chiude tutte le sue finestre invece di aprirne una nuova
 App icon size = Dimensione icone delle app
 As in Windows = Come in Windows
+Chats = Chat
+Chats apart = Chat separate
+No messages = Nessun messaggio

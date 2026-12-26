@@ -97,6 +97,8 @@ pub enum Tab {
     #[default]
     Stash,
     Todo,
+    /// Notifications of the programs for talking to each other, and all others.
+    Chats,
     Notes,
 }
 
@@ -207,7 +209,8 @@ pub enum Act {
     /// Show a thread of T3 Code.
     Agent(String),
     NoteDismiss(u32),
-    NotesClear,
+    /// Those on this tab.
+    NotesClear(Tab),
     CopyCode,
     Day(Date),
     Month,
@@ -762,8 +765,10 @@ impl State {
         }
         v
     }
-    pub fn unread(&self) -> usize {
-        self.notes.len()
+    /// The notifications on one of the two tabs that have some. Without a tab for chats they are with the others.
+    pub fn notes_on(&self, t: Tab) -> impl Iterator<Item = &os::notify::Note> {
+        let apart = self.cfg.home.chats;
+        self.notes.iter().filter(move |n| (apart && n.chat.is_some()) == (t == Tab::Chats))
     }
 }
 

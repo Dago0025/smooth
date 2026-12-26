@@ -8,18 +8,18 @@ use smooth_core::i18n::{capital, long_date, month, tr, weekday_short};
 use smooth_core::stash::StashKind;
 use smooth_core::{rect, Rect};
 
-const W: f32 = 456.0;
+const W: f32 = 580.0;
 const PAD: f32 = 18.0;
-const LIST: f32 = 186.0;
+const LIST: f32 = 310.0;
 const EVENT: f32 = 40.0;
 /// On a low screen the list gives way, so that the calendar can be seen whole.
 fn list_height(st: &State, ctx: Ctx) -> f32 {
-    (LIST - (full(st) - crate::layout::room(ctx)).max(0.0)).max(76.0)
+    (LIST - (full(st) - crate::layout::room(ctx)).max(0.0)).max(124.0)
 }
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
-    [(h.stash, Tab::Stash), (h.todo, Tab::Todo), (h.notifications, Tab::Notes)].into_iter().filter(|t| t.0).map(|t| t.1).collect()
+    [(h.stash, Tab::Stash), (h.todo, Tab::Todo), (h.notifications && h.chats, Tab::Chats), (h.notifications, Tab::Notes)].into_iter().filter(|t| t.0).map(|t| t.1).collect()
 }
 /// The tab on show; the chosen one may have been switched off.
 fn tab(st: &State) -> Option<Tab> {
@@ -40,7 +40,7 @@ fn agenda_height(st: &State) -> f32 {
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
     let less = if tab(st).is_some() && !whole(st) { LIST - list_height(st, ctx) } else { 0.0 };
-    (W, (full(st) - less).min(crate::layout::room(ctx)))
+    (W.min(ctx.w - 24.0), (full(st) - less).min(crate::layout::room(ctx)))
 }
 fn full(st: &State) -> f32 {
     let h = &st.cfg.home;
@@ -110,7 +110,8 @@ pub fn draw(ui: &mut Ui) {
                 let (name, n) = match t {
                     Tab::Stash => (tr("Stash"), 0),
                     Tab::Todo => (tr("To do"), st.to_do().iter().filter(|t| !t.done).count()),
-                    Tab::Notes => (tr("Notifications"), st.unread()),
+                    Tab::Chats => (tr("Chats"), st.notes_on(t).count()),
+                    Tab::Notes => (tr("Notifications"), st.notes_on(t).count()),
                 };
                 (if n > 0 { format!("{name}  {n}") } else { name.to_string() }, t == on, Act::Tab(t))
             })
@@ -128,11 +129,12 @@ pub fn draw(ui: &mut Ui) {
             match on {
                 Tab::Stash => ui.empty(list, g::STASH, tr("Nothing here yet"), tr("What you copy waits here for you")),
                 Tab::Todo => ui.empty(list, g::TODO, tr("All done"), tr("Write down what you must not forget")),
-                Tab::Notes if st.notes_denied => {
+                Tab::Notes | Tab::Chats if st.notes_denied => {
                     ui.empty(rect(list.x, list.y, list.w, list.h - 40.0), g::BELL, tr("Windows is not sharing notifications"), tr("Allow access in Windows settings"));
                     let b = rect(list.cx() - 80.0, list.bottom() - 44.0, 160.0, 32.0);
                     ui.button(b, None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-notifications".into()));
                 }
+                Tab::Chats => ui.empty(list, g::CHAT, tr("No messages"), "WhatsApp, Telegram, Google Chat, Google Meet"),
                 Tab::Notes => ui.empty(list, g::BELL, tr("No notifications"), tr("Enjoy the quiet")),
             }
         } else {
@@ -250,14 +252,14 @@ fn rows(st: &State, t: Tab) -> usize {
     match t {
         Tab::Stash => st.stash.items.len(),
         Tab::Todo => st.to_do().len(),
-        Tab::Notes => st.notes.len(),
+        Tab::Notes | Tab::Chats => st.notes_on(t).count(),
     }
 }
 fn row_height(t: Tab) -> f32 {
     match t {
         Tab::Stash => 46.0,
         Tab::Todo => 36.0,
-        Tab::Notes => 62.0,
+        Tab::Notes | Tab::Chats => 62.0,
     }
 }
 pub fn ago(st: &State, utc: i64) -> String {
@@ -336,8 +338,8 @@ pub fn body(ui: &mut Ui) {
                 ui.text(&t.title, r, 13.0, 400, if t.done { c.faint } else { c.text });
             }
         }
-        Tab::Notes => {
-            for n in &st.notes {
+        Tab::Notes | Tab::Chats => {
+            for n in st.notes_on(t) {
                 let mut r = a.cut_top(h);
                 let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
                 ui.spot(hit, &format!("{}: {}. {}", n.app, n.title, n.body), 12.0, Act::NoteOpen(n.id));
@@ -345,12 +347,15 @@ pub fn body(ui: &mut Ui) {
                 ui.sender(n, r.cut_left(34.0).center(32.0, 32.0));
                 r.cut_left(10.0);
                 ui.icon_button(r.cut_right(30.0).center(28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
-                ui.right(&ago(st, n.at), rect(r.right() - 60.0, r.y + 8.0, 56.0, 16.0), 11.5, 400, c.faint);
-                ui.text(&n.title, rect(r.x, r.y + 6.0, r.w - 64.0, 20.0), 13.0, 600, c.text);
+                let from = n.chat.filter(|_| t == Tab::Chats).map_or(String::new(), |c| format!("{} · ", c.name()));
+                let when = format!("{from}{}", ago(st, n.at));
+                let w = (ui.p.measure(&when, 11.5, 400) + 4.0).max(56.0);
+                ui.right(&when, rect(r.right() - w - 4.0, r.y + 8.0, w, 16.0), 11.5, 400, c.faint);
+                ui.text(&n.title, rect(r.x, r.y + 6.0, r.w - w - 8.0, 20.0), 13.0, 600, c.text);
                 let body = if n.body.is_empty() { n.app.clone() } else { n.body.replace('\n', " ") };
                 ui.p.text(&body, rect(r.x, r.y + 25.0, r.w, 32.0), smooth_compose::TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
             }
-            ui.button(a.center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);
+            ui.button(a.center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear(t));
         }
     }
 }

@@ -231,6 +231,8 @@ pub struct Home {
     pub stash: bool,
     pub todo: bool,
     pub notifications: bool,
+    /// Messages from WhatsApp, Telegram, Google Chat and Meet on a tab of their own.
+    pub chats: bool,
     pub calendar: bool,
     pub focus_minutes: i64,
 }
@@ -360,7 +362,7 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, timer: true, stash: true, todo: true, notifications: true, calendar: true, focus_minutes: 25 }
+        Self { media: true, timer: true, stash: true, todo: true, notifications: true, chats: true, calendar: true, focus_minutes: 25 }
     }
 }
 impl Default for WeatherCfg {

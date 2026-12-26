@@ -16,6 +16,8 @@ Everything of 0.5.0, and:
 - A day shows all its events: the panel grows with them, and what does not fit is one click away. A button opens the day in Google Calendar.
 - The to-do list can be the tasks of Google Calendar: late ones, those of today and those without a day in the list, later ones on their day in the calendar.
   Tick them off or add new ones here, and Google has them too.
+- Messages from WhatsApp, Telegram, Google Chat and Google Meet have a tab of their own beside the other notifications, from their programs and from their pages in a browser.
+- Start and the home panel are larger.
 - A click on the battery opens its own panel, with the way to the settings of Windows.
 - Folders in Start. Each is a box with its first nine apps in view: click one to start it, or the box to open the folder. A right click on an app
   puts it in one.
