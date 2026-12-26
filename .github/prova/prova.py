@@ -96,6 +96,7 @@ for i in range(4): wheel(-1); shot(f'a{i+2}')
 click(r[0]+70,r[3]-60); time.sleep(.8); shot('a6'); chiudi(p,'presentazione.pptx')
 for n in ('Focus','Candy','Portfolio'):
     p=apri(n+'.pptx'); shot('b '+n); r=win()[1]; u.SetCursorPos((r[0]+r[2])//2+60,(r[1]+r[3])//2); wheel(-1); shot('b '+n+' 2'); chiudi(p,n+'.pptx')
+p=apri('grafici.pptx'); shot('g1'); r=win()[1]; u.SetCursorPos((r[0]+r[2])//2+60,(r[1]+r[3])//2); wheel(-1); shot('g2'); wheel(-1); shot('g3'); chiudi(p,'grafici.pptx')
 p=apri('dati.csv'); shot('c1'); r=win()[1]; click(r[0]+300,r[1]+70); time.sleep(.4); shot('c2'); u.SetCursorPos(r[0]+300,r[1]+300); wheel(-5); shot('c3'); chiudi(p,'dati.csv')
 p=apri('LEGGIMI.md'); shot('d1'); r=win()[1]; u.SetCursorPos(r[0]+300,r[1]+300); wheel(-8); shot('d2'); chiudi(p,'LEGGIMI.md')
 # frecce
@@ -118,7 +119,20 @@ subprocess.run([exe,'--quit']); until(lambda:main.poll() is not None,10)
 ak=r'C:\arke.exe'; urllib.request.urlretrieve('https://github.com/Koimsurai/Arke/releases/latest/download/arke.exe',ak)
 subprocess.Popen([ak,d]); time.sleep(10)
 def cfg(x): open(home+r'\config.toml','w').write('[general]\nlanguage = "it"\nwelcomed = true\nreplace_taskbar = false\nupdates = false\n[bar]\npins = ["Microsoft.Windows.Explorer"]\n'+x)
-cfg(''); m=subprocess.Popen([exe]); time.sleep(6); shot('f1 separati'); subprocess.run([exe,'--quit']); until(lambda:m.poll() is not None,10)
+cfg(''); m=subprocess.Popen([exe]); time.sleep(6); shot('f1 separati')
+subprocess.run([sys.executable,'-m','pip','install','-q','uiautomation'])
+def ui(nome,destro=False):
+    c='''import uiautomation as a,sys
+w=[c for c in a.GetRootControl().GetChildren() if c.ClassName=="SmoothShell"]
+for r in w:
+    for c,_ in a.WalkControl(r,maxDepth=6):
+        if c.Name.startswith(sys.argv[1]): q=c.BoundingRectangle; print((q.left+q.right)//2,(q.top+q.bottom)//2); sys.exit()
+'''
+    o=subprocess.run([sys.executable,'-c',c,nome],capture_output=True,text=True); say('ui',nome,o.stdout.strip(),o.stderr.strip()[-300:])
+    if o.stdout.strip():
+        x,y=map(int,o.stdout.split()); u.SetCursorPos(x,y); time.sleep(.3)
+        f=(8,16) if destro else (2,4); u.mouse_event(f[0],0,0,0,0); u.mouse_event(f[1],0,0,0,0); time.sleep(1.5)
+ui('arke',True) ; ui('Arke',True); shot('h1 menu'); ui('Usa come file manager'); time.sleep(2); shot('h2 dopo'); say('config',open(home+r'\config.toml',encoding='utf8').read()[-500:]); subprocess.run([exe,'--quit']); until(lambda:m.poll() is not None,10)
 cfg('[bar.files]\nid = \'C:\\arke.exe\'\nname = "Arke"\nprogram = \'C:\\arke.exe\'\n'); m=subprocess.Popen([exe]); time.sleep(6); shot('f2 uniti')
 p=subprocess.Popen([exe,'--look',F('foto 2.png')]); until(win); time.sleep(1); r=win()[1]; click(*b(3)); time.sleep(4); say('mostra nella cartella: davanti',fg()); shot('f3 arke')
 subprocess.run([exe,'--quit']); say('config dopo',open(home+r'\config.toml',encoding='utf8').read()[-700:])
