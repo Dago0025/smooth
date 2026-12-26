@@ -32,6 +32,46 @@ pub fn arrange(order: &mut Vec<String>, pins: &[String], windows: &[(isize, Stri
     order.iter().filter(|id| !hidden.contains(id)).map(|id| Task { id: id.clone(), windows: windows.iter().filter(|w| w.1 == *id).map(|w| w.0).collect(), pinned: pins.contains(id) }).collect()
 }
 
+/// The app whose button an app shares: with a file manager of one's own, Explorer has none.
+pub fn button<'a>(id: &'a str, files: Option<&'a str>) -> &'a str {
+    files.filter(|_| id.eq_ignore_ascii_case(EXPLORER)).unwrap_or(id)
+}
+/// The pins with that in mind. It takes the place of Explorer, or keeps its own if it comes first.
+pub fn buttons(pins: &[String], files: Option<&str>) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for p in pins {
+        let b = button(p, files);
+        if !out.iter().any(|o| o == b) {
+            out.push(b.into());
+        }
+    }
+    out
+}
+/// Whether an app is known for showing files, by its name. Any other can be chosen in its menu.
+pub fn shows_files(name: &str) -> bool {
+    const KNOWN: [&str; 16] = [
+        "arke",
+        "files",
+        "file pilot",
+        "onecommander",
+        "directory opus",
+        "total commander",
+        "double commander",
+        "xyplorer",
+        "freecommander",
+        "q-dir",
+        "explorer++",
+        "multi commander",
+        "altap salamander",
+        "fman",
+        "tablacus explorer",
+        "xplorer²",
+    ];
+    let n = name.to_lowercase();
+    // `Total Commander 64 bit`, `FreeCommander XE`.
+    KNOWN.iter().any(|k| n.strip_prefix(k).is_some_and(|r| r.is_empty() || k.len() > 5 && r.starts_with(' ')))
+}
+
 /// The window of an app to bring forward when one of its messages is clicked: the one in use, or else the
 /// one that was used last. `windows` are front to back.
 pub fn to_show(windows: &[isize], active: isize) -> Option<isize> {
@@ -176,6 +216,20 @@ mod tests {
         let t = arrange(&mut o, &s(&["a", "c", "b"]), &w[..2], &[]);
         assert_eq!(ids(&t), "xacb");
         assert_eq!(ids(&arrange(&mut o, &s(&["a"]), &w, &s(&["x"]))), "aby");
+    }
+    #[test]
+    fn one_button_for_files() {
+        let pins = s(&["a", EXPLORER, "Arke", "b"]);
+        assert_eq!(buttons(&pins, Some("Arke")), ["a", "Arke", "b"]);
+        assert_eq!(buttons(&s(&["Arke", EXPLORER]), Some("Arke")), ["Arke"]);
+        assert_eq!(buttons(&pins, None), pins);
+        assert_eq!((button("microsoft.windows.explorer", Some("x")), button("a", Some("x")), button(EXPLORER, None)), ("x", "a", EXPLORER));
+        // Windows of both are under it.
+        let w = [(1, button(EXPLORER, Some("Arke")).to_string()), (2, "Arke".into())];
+        let t = arrange(&mut vec![], &buttons(&pins, Some("Arke")), &w, &[]);
+        assert_eq!((ids(&t).as_str(), t[1].windows.as_slice()), ("aArkeb", &[1, 2][..]));
+        assert!(shows_files("Arke") && shows_files("Total Commander 64 bit") && shows_files("Files"));
+        assert!(!shows_files("Files to Go") && !shows_files("Arkeology") && !shows_files(""));
     }
     #[test]
     fn a_screen_with_only_its_own_windows() {

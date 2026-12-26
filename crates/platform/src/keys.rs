@@ -33,6 +33,8 @@ pub enum Key {
     Look,
     /// Escape while the preview is open.
     LookAway,
+    /// Tab while it is open: the keyboard goes there.
+    LookIn,
 }
 
 pub static WIN: AtomicBool = AtomicBool::new(false);
@@ -156,6 +158,9 @@ impl Machine {
         let plain = !self.win && !self.alt && !self.shift && ![VK_LCONTROL, VK_RCONTROL].iter().any(|k| self.down[k.0 as usize]);
         if first && plain && on.looking && v == VK_ESCAPE {
             return Verdict { swallow: true, mask: false, key: Some(Key::LookAway) };
+        }
+        if first && plain && on.looking && v == VK_TAB {
+            return Verdict { swallow: true, mask: false, key: Some(Key::LookIn) };
         }
         if first && plain && on.files && v == VK_SPACE && self.typed.is_none_or(|t| time.wrapping_sub(t) > NAME) {
             // Explorer gets it too: it selects the file that only has the frame.
@@ -296,7 +301,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     switching: SWITCHING.load(Relaxed),
                     // Asked only for these keys, and answered without waiting for anybody.
                     files: look && vk == VK_SPACE && crate::look::in_files(),
-                    looking: look && vk == VK_ESCAPE && crate::look::in_front(LOOKING.load(Relaxed)),
+                    looking: look && matches!(vk, VK_ESCAPE | VK_TAB) && crate::look::in_front(LOOKING.load(Relaxed)),
                 };
                 let v = STATE.with_borrow_mut(|(m, post)| {
                     let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
@@ -460,6 +465,10 @@ mod tests {
         assert_eq!(m.step(ESC, true, &On { looking: true, ..ALL }), Verdict { swallow: true, mask: false, key: Some(Key::LookAway) });
         assert!(m.step(ESC, false, &ALL).swallow);
         assert_eq!(m.step(ESC, true, &ALL), Verdict::default());
+        // Tab goes into it, but Alt+Tab is still the switcher.
+        let looking = On { looking: true, ..ALL };
+        assert_eq!(Machine::default().step(TAB, true, &looking).key, Some(Key::LookIn));
+        assert_eq!(run(&mut Machine::default(), &looking, &[(ALT, true), (TAB, true)])[1].key, Some(Key::Switch(false)));
     }
     #[test]
     fn releases_follow_their_presses() {

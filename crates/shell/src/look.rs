@@ -18,6 +18,8 @@ pub enum Want {
     /// Space was pressed on something.
     Space,
     Away,
+    /// Tab: the keyboard goes there.
+    In,
     /// Another program asks.
     Asked(Ask),
 }
@@ -76,6 +78,7 @@ fn work(rx: &Receiver<Want>) {
         let owner = look::front();
         let ask = match w {
             Want::Away => Ask::Close,
+            Want::In => Ask::Focus,
             Want::Asked(a) => a,
             Want::Space if look::is_explorer(owner) => {
                 // Explorer gets the key as well, and selects what only had the frame.
@@ -104,7 +107,7 @@ fn tell(ask: &Ask, owner: isize) {
     }
     if let Some(h) = there {
         if send(h, ask, owner) {
-            if !matches!(ask, Ask::Close) {
+            if !matches!(ask, Ask::Close | Ask::Focus) {
                 keys::LOOKING.store(owner, SeqCst);
             }
             return;

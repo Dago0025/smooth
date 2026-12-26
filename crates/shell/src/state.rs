@@ -2,7 +2,7 @@
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, AppsOn, Config, Island};
+use smooth_core::config::{Agents, AppsOn, Config, FileManager, Island};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
@@ -642,8 +642,40 @@ impl State {
     pub fn app(&self, id: &str) -> Option<&os::apps::App> {
         self.apps.iter().find(|a| a.id == id)
     }
-    pub fn pins(&self) -> &[String] {
+    /// As they were pinned.
+    pub fn own_pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
+    }
+    /// The buttons they have.
+    pub fn pins(&self) -> Vec<String> {
+        smooth_core::tasks::buttons(self.own_pins(), self.files())
+    }
+    /// The app that stands for Explorer.
+    pub fn files(&self) -> Option<&str> {
+        self.cfg.bar.files.as_ref().map(|f| f.id.as_str())
+    }
+    /// Everything here that could stand for Explorer: known ones, and the one that does.
+    pub fn file_managers(&self) -> Vec<FileManager> {
+        let known = |n: &str| smooth_core::tasks::shows_files(n);
+        let mut v: Vec<FileManager> = self.cfg.bar.files.iter().cloned().collect();
+        let apps = self.apps.iter().filter(|a| known(&a.name)).map(|a| a.id.clone());
+        // One that was only downloaded is in no list of apps, but it may be open or pinned.
+        let open = self.tasks.iter().filter(|t| known(&self.app_name(&t.id))).map(|t| t.id.clone());
+        for id in apps.chain(open) {
+            if !v.iter().any(|f| f.id == id) {
+                v.push(self.file_manager(&id));
+            }
+        }
+        v
+    }
+    pub fn file_manager(&self, id: &str) -> FileManager {
+        let window = || self.wins.iter().find(|w| self.owner.get(&w.hwnd).is_some_and(|o| o == id) && !w.exe.to_lowercase().ends_with("\\explorer.exe")).map(|w| w.exe.clone());
+        let program = match self.app(id) {
+            _ if id.contains(":\\") => id.to_string(),
+            Some(a) if a.target.contains(":\\") => a.target.clone(),
+            _ => window().unwrap_or_default(),
+        };
+        FileManager { id: id.into(), name: self.app_name(id), program }
     }
     /// Whether the bar of a screen leaves out what is on the others.
     fn own_only(&self, monitor: isize) -> bool {

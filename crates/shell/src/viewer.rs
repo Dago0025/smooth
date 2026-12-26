@@ -2,13 +2,18 @@
 //! keys go on choosing files in the window it was opened from, and it shows whichever is chosen there.
 //!
 //! Slow work happens on other threads; each answer carries the number of the question, and late ones are dropped.
+use crate::deck;
 use crate::ui::g;
 use smooth_compose::{Align, Bitmap, Gfx, Layer, Painter, TextStyle};
 use smooth_core::color::{readable, rgb, Color, Palette};
-use smooth_core::config::{Config, Lang, Theme};
+use smooth_core::config::{Config, FileManager, Lang, Theme};
 use smooth_core::date::Date;
 use smooth_core::i18n::{self, long_date, plural, tr, Tongue};
-use smooth_core::look::{clock, decode, extension, file_name, fit, is_text, kind, same, svg_size, Ask, Kind, Zoom};
+use smooth_core::look::{clock, decode, extension, file_name, fit, is_text, kind, room, same, svg_size, Ask, Kind, Zoom};
+use smooth_core::markdown;
+use smooth_core::slides::{self, Deck};
+use smooth_core::table::{self, Table};
+use smooth_core::zip::Zip;
 use smooth_core::{rect, Rect};
 use smooth_platform::image::Pixels;
 use smooth_platform::look::{self, Facts, Guest, Item, Pdf};
@@ -34,7 +39,7 @@ use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::System::WinRT::*;
 use windows::Win32::UI::Controls::RichEdit::*;
-use windows::Win32::UI::Controls::{SetWindowTheme, WM_MOUSELEAVE};
+use windows::Win32::UI::Controls::{SetWindowTheme, EM_SETSEL, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -55,6 +60,13 @@ const ROW: f32 = 30.0;
 const GAP: f32 = 12.0;
 /// More of a text, a list or a picture nobody needs to see at a glance.
 const TEXT: usize = 2 << 20;
+/// A table takes less room on the screen than its text, and is sorted as a whole.
+const CELLS: usize = 16 << 20;
+/// Presentations beyond this are left to others.
+const DECK: usize = 400 << 20;
+/// The strip with all slides, and one of them in it.
+const STRIP: f32 = 156.0;
+const SMALL: f32 = 128.0;
 const ROWS: usize = 2000;
 const PIXELS: u32 = 3840;
 
@@ -101,6 +113,11 @@ pub fn run(path: &str, owner: Option<isize>) -> Result<()> {
                 push(Ev::Key(m.wParam.0 as u16));
                 continue;
             }
+            // The box with the text scrolls only while it has the keyboard, so it is done for it.
+            if m.message == WM_MOUSEWHEEL && ours && m.hwnd != hwnd(h) && with(|v| matches!(v.view, View::Text(_))) == Some(true) {
+                push(Ev::Wheel((m.wParam.0 >> 16) as i16 as i32, 0, 0, false));
+                continue;
+            }
             let _ = TranslateMessage(&m);
             DispatchMessageW(&m);
         }
@@ -113,7 +130,9 @@ pub fn run(path: &str, owner: Option<isize>) -> Result<()> {
     }
 }
 fn wanted(k: u16) -> bool {
-    matches!(VIRTUAL_KEY(k), VK_ESCAPE | VK_SPACE | VK_RETURN) || with(|v| v.scrolls()).unwrap_or(false) && matches!(VIRTUAL_KEY(k), VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_HOME | VK_END)
+    let k = VIRTUAL_KEY(k);
+    let held = [VK_CONTROL, VK_SHIFT, VK_MENU].iter().any(|k| unsafe { GetKeyState(k.0 as i32) } < 0);
+    k == VK_ESCAPE || !held && matches!(k, VK_SPACE | VK_RETURN | VK_BACK | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_HOME | VK_END)
 }
 
 // What happens to the window. It is written down first and dealt with one at a time, as many calls to Windows come
@@ -128,7 +147,8 @@ enum Ev {
     Leave,
     Press(i32, i32),
     Release,
-    Wheel(i32, i32, i32),
+    /// How far, where, and whether it goes to the side.
+    Wheel(i32, i32, i32, bool),
     Key(u16),
     Ask(Ask, isize),
     News,
@@ -197,10 +217,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 let _ = ReleaseCapture();
                 push(Ev::Release);
             }
-            WM_MOUSEWHEEL => {
+            WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
                 let mut p = POINT { x, y };
                 let _ = windows::Win32::Graphics::Gdi::ScreenToClient(h, &mut p);
-                push(Ev::Wheel((w.0 >> 16) as i16 as i32, p.x, p.y));
+                let by = (w.0 >> 16) as i16 as i32;
+                let aside = m == WM_MOUSEHWHEEL;
+                // With Shift (4) a wheel goes to the side. To the right is forward there and back here.
+                push(Ev::Wheel(if aside { -by } else { by }, p.x, p.y, aside || w.0 & 4 != 0));
             }
             WM_TIMER => push(Ev::Tick(w.0)),
             WM_APP => push(Ev::News),
@@ -240,7 +263,7 @@ fn part(h: HWND, x: i32, y: i32) -> u32 {
         (_, _, true, _) => HTRIGHT,
         (.., true) => HTBOTTOM,
         _ if (y - r.top) as f32 >= HEAD * s => HTCLIENT,
-        _ if (r.right - x) as f32 <= (BUTTON * 3.0 + GAP) * s => HTCLIENT,
+        _ if (r.right - x) as f32 <= (BUTTON * 5.0 + GAP) * s => HTCLIENT,
         _ => HTCAPTION,
     }
 }
@@ -250,6 +273,8 @@ fn part(h: HWND, x: i32, y: i32) -> u32 {
 enum News {
     Got(u64, Box<Answer>),
     Page(u64, usize, Option<Pixels>),
+    /// The pictures of a slide.
+    Slide(u64, usize, Vec<(String, Pixels)>),
     /// Another window is in front.
     Front(isize),
     /// Something else was selected in the window this belongs to.
@@ -271,6 +296,11 @@ enum Got {
     Media(MediaSource, bool, Option<Pixels>),
     /// The text, and whether there is more.
     Text(String, bool),
+    /// The same with headings and tables, as the box for text wants it.
+    Rich(String, bool),
+    Table(Table, bool),
+    /// With the archive, for its pictures.
+    Deck(Deck, Vec<u8>),
     Guest(GUID),
     /// Only what is known about it, with its icon or a small picture, and why.
     Card(Option<Pixels>, &'static str),
@@ -287,18 +317,18 @@ impl Wire {
 }
 
 /// Slow; runs on a thread of its own.
-fn load(path: &str) -> Answer {
+fn load(path: &str, pal: &Palette) -> Answer {
     let facts = look::facts(path);
     let icon = facts.as_ref().and_then(|_| apps::icon(path, 48));
     let got = match &facts {
         None => Got::Card(None, tr("It cannot be opened")),
         // Looking would bring all of it here.
         Some(f) if f.online => Got::Card(apps::preview(path, 256), tr("Only online: open it to download it")),
-        Some(f) => read(path, f).unwrap_or_else(|| Got::Card(apps::preview(path, 512), "")),
+        Some(f) => read(path, f, pal).unwrap_or_else(|| Got::Card(apps::preview(path, 512), "")),
     };
     Answer { facts, icon, got }
 }
-fn read(path: &str, f: &Facts) -> Option<Got> {
+fn read(path: &str, f: &Facts, pal: &Palette) -> Option<Got> {
     let head = if f.folder { vec![] } else { look::head(path, 8192).ok()? };
     let guest = || look::handler(path).map(Got::Guest);
     let list = |r: Option<(Vec<Item>, usize)>| r.map(|(v, n)| Got::List(v, n));
@@ -317,6 +347,27 @@ fn read(path: &str, f: &Facts) -> Option<Got> {
         Kind::Pdf => Pdf::open(path).ok().map(Got::Pages).or_else(guest),
         k @ (Kind::Video | Kind::Sound) => Some(Got::Media(look::media(path).ok()?, k == Kind::Video, apps::preview(path, 512))),
         Kind::Archive => list(look::archive(path, ROWS).ok().filter(|a| a.1 > 0)),
+        Kind::Slides => {
+            let b = (f.size <= DECK as u64).then(|| look::head(path, DECK).ok()).flatten();
+            b.and_then(|b| Some(Got::Deck(slides::read(&b)?, b))).or_else(guest)
+        }
+        Kind::Table => {
+            let b = look::head(path, CELLS).ok()?;
+            let cut = f.size > b.len() as u64;
+            let t = table::read(&decode(&b), extension(path) != "csv", cut);
+            // One column is no table.
+            if t.head.len() > 1 {
+                Some(Got::Table(t, cut))
+            } else {
+                words()
+            }
+        }
+        Kind::Markdown => {
+            let b = look::head(path, TEXT).ok()?;
+            let on = |c: Color| pal.solid.mix(c.alpha(1.0), c.a);
+            let c = markdown::Colors { text: on(pal.text), dim: on(pal.dim), accent: pal.accent, well: on(pal.track), line: on(pal.track) };
+            Some(Got::Rich(markdown::rtf(&decode(&b), &c), f.size > b.len() as u64))
+        }
         Kind::Text => words(),
         Kind::Other => guest().or_else(|| is_text(&head).then(words)?),
     }
@@ -325,13 +376,51 @@ fn read(path: &str, f: &Facts) -> Option<Got> {
 /// What the window has inside.
 enum View {
     Wait,
-    Picture { b: Rc<Bitmap>, size: (f32, f32), zoom: Zoom, clear: bool },
-    Pages { pdf: Arc<Pdf>, ready: HashMap<usize, Rc<Bitmap>>, asked: HashSet<usize>, wide: u32, at: f32 },
-    List { items: Vec<Item>, all: usize, at: f32 },
+    Picture {
+        b: Rc<Bitmap>,
+        size: (f32, f32),
+        zoom: Zoom,
+        clear: bool,
+    },
+    Pages {
+        pdf: Arc<Pdf>,
+        ready: HashMap<usize, Rc<Bitmap>>,
+        asked: HashSet<usize>,
+        wide: u32,
+        at: f32,
+    },
+    /// Of a folder, whose files can be looked into in turn, or of an archive.
+    List {
+        items: Vec<Item>,
+        all: usize,
+        at: f32,
+        folder: bool,
+        chosen: Option<usize>,
+    },
+    /// The widths of its columns, how far it is scrolled, and the column it is sorted by.
+    Table {
+        t: Table,
+        wide: Vec<f32>,
+        at: (f32, f32),
+        by: Option<(usize, bool)>,
+    },
+    Deck(Box<Show>),
     Media(Media),
     Text(HWND),
     Guest(Option<Guest>, HWND),
     Card(Option<Rc<Bitmap>>, &'static str),
+}
+struct Show {
+    deck: Arc<Deck>,
+    file: Arc<Vec<u8>>,
+    at: usize,
+    /// How far the strip is scrolled.
+    strip: f32,
+    small: HashMap<usize, Rc<Bitmap>>,
+    /// The one shown and those next to it, at this width.
+    large: HashMap<usize, Rc<Bitmap>>,
+    wide: u32,
+    asked: HashSet<usize>,
 }
 struct Media {
     player: MediaPlayer,
@@ -347,6 +436,16 @@ impl Media {
     fn time(&self) -> (f64, f64) {
         let s = |t: Result<TimeSpan>| t.map_or(0.0, |t| t.Duration as f64 / 1e7);
         self.player.PlaybackSession().map_or((0.0, 0.0), |p| (s(p.Position()), s(p.NaturalDuration())))
+    }
+}
+impl Show {
+    /// From one small slide to the next.
+    fn tall(&self) -> f32 {
+        SMALL * self.deck.size.1 / self.deck.size.0 + GAP
+    }
+    /// The strip does not go beyond its ends.
+    fn settle(&mut self, h: f32) {
+        self.strip = self.strip.min(self.deck.slides.len() as f32 * self.tall() + GAP - h).max(0.0);
     }
 }
 impl Drop for Media {
@@ -370,6 +469,8 @@ impl Drop for View {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Spot {
+    Before,
+    After,
     Open,
     Reveal,
     Close,
@@ -407,6 +508,9 @@ struct Viewer {
     own: bool,
     hover: Option<Spot>,
     grab: Option<(Spot, i32, i32)>,
+    files: Option<FileManager>,
+    /// Parts of a step of the wheel, for what moves in whole steps.
+    turned: f32,
 }
 
 impl Viewer {
@@ -468,6 +572,8 @@ impl Viewer {
                 own: false,
                 hover: None,
                 grab: None,
+                turned: 0.0,
+                files: cfg.bar.files.clone(),
             };
             SCALE.set(v.scale);
             v.follow();
@@ -510,9 +616,9 @@ impl Viewer {
         self.turn += 1;
         SHOWN.set(path.clone());
         self.path = path.clone();
-        let (turn, wire) = (self.turn, self.wire.clone());
+        let (turn, wire, pal) = (self.turn, self.wire.clone(), self.pal);
         look::thread("load", move || {
-            wire.send(News::Got(turn, Box::new(load(&path))));
+            wire.send(News::Got(turn, Box::new(load(&path, &pal))));
         });
         if !self.out {
             unsafe { SetTimer(Some(hwnd(self.window)), LATE, 250, None) };
@@ -528,6 +634,7 @@ impl Viewer {
                     self.paint_body();
                 }
             }
+            News::Slide(t, i, p) if t == self.turn => self.slide(i, p),
             News::Opened(t) if t == self.turn => {
                 let size = match &self.view {
                     View::Media(m) if m.film.is_some() => m.player.PlaybackSession().and_then(|s| Ok((s.NaturalVideoWidth()?, s.NaturalVideoHeight()?))).ok(),
@@ -608,16 +715,42 @@ impl Viewer {
             Got::List(items, all) => {
                 self.more = plural(all as u64, "item", "items", ["element", "elementy", "elementów"]);
                 let h = items.len().clamp(4, 18) as f32 * ROW + 2.0 * GAP;
-                self.view = View::List { items, all, at: 0.0 };
+                let folder = self.facts.as_ref().is_some_and(|f| f.folder);
+                self.view = View::List { items, all, at: 0.0, folder, chosen: None };
                 (600.0, h)
             }
             Got::Text(t, cut) => {
                 if cut {
                     self.more = tr("only the beginning").into();
                 }
-                let prose = matches!(extension(&self.path).as_str(), "txt" | "md" | "markdown" | "log" | "srt" | "vtt" | "rst" | "tex");
-                self.view = self.text_box(&t, prose).map_or(View::Card(None, ""), View::Text);
+                let prose = matches!(extension(&self.path).as_str(), "txt" | "log" | "srt" | "vtt" | "rst" | "tex");
+                self.view = self.text_box(&t, prose, false).map_or(View::Card(None, ""), View::Text);
                 (920.0, 700.0)
+            }
+            Got::Rich(t, cut) => {
+                if cut {
+                    self.more = tr("only the beginning").into();
+                }
+                self.view = self.text_box(&t, true, true).map_or(View::Card(None, ""), View::Text);
+                (860.0, 860.0)
+            }
+            Got::Table(t, cut) => {
+                self.more = plural(t.rows.len() as u64, "row", "rows", ["wiersz", "wiersze", "wierszy"]) + ", " + &plural(t.head.len() as u64, "column", "columns", ["kolumna", "kolumny", "kolumn"]);
+                if cut {
+                    self.more += &format!(" ({})", tr("only the beginning"));
+                }
+                let wide: Vec<f32> = (0..t.head.len()).map(|i| self.column(&t, i)).collect();
+                let size = (wide.iter().sum::<f32>() + 2.0 * GAP, (t.rows.len().clamp(5, 24) + 1) as f32 * ROW + 2.0 * GAP);
+                self.view = View::Table { t, wide, at: (0.0, 0.0), by: None };
+                (size.0.clamp(560.0, 1280.0), size.1)
+            }
+            Got::Deck(deck, file) => {
+                let ((w, h), many) = (deck.size, deck.slides.len() > 1);
+                let show = Show { deck: Arc::new(deck), file: Arc::new(file), at: 0, strip: 0.0, small: HashMap::new(), large: HashMap::new(), wide: 0, asked: HashSet::new() };
+                self.view = View::Deck(Box::new(show));
+                self.count();
+                let wide = if h > w { 560.0 } else { 960.0 };
+                (wide + 2.0 * GAP + if many { STRIP } else { 0.0 }, wide * h / w + 2.0 * GAP)
             }
             Got::Media(f, film, art) => match self.play(&f, film) {
                 Ok((player, film)) => {
@@ -647,6 +780,67 @@ impl Viewer {
         self.resize(w, h);
         self.paint();
         self.appear();
+        // If the keyboard is here, it stays here with the next file.
+        if look::front() == self.window {
+            self.hold();
+        }
+    }
+    /// Give the keyboard to what can use it.
+    fn hold(&mut self) {
+        let me = hwnd(self.window);
+        let to = match &mut self.view {
+            View::Text(h) => *h,
+            View::List { items, folder: true, chosen, .. } => {
+                *chosen = chosen.or((!items.is_empty()).then_some(0));
+                me
+            }
+            _ => me,
+        };
+        let _ = unsafe { SetFocus(Some(to)) };
+        self.paint_body();
+    }
+    fn take_keys(&mut self) {
+        util::earn_foreground();
+        let _ = unsafe { SetForegroundWindow(hwnd(self.window)) };
+        self.hold();
+    }
+    /// How wide a column has to be: for its longest cells, but not for a whole story.
+    fn column(&self, t: &Table, i: usize) -> f32 {
+        let sh = &self.gfx.shared;
+        let mut long: Vec<&str> = t.rows.iter().take(2000).map(|r| r[i].as_str()).collect();
+        long.sort_by_key(|c| std::cmp::Reverse(c.chars().count()));
+        let cells = long.iter().take(4).map(|c| sh.measure(&c.chars().take(80).collect::<String>(), 13.0, 400, None).0).fold(0.0, f32::max);
+        // The sign for the order has room next to the name.
+        let head = sh.measure(&t.head[i], 12.5, 600, None).0 + 18.0;
+        cells.max(head).clamp(36.0, 340.0) + 24.0
+    }
+    /// Which slide of how many.
+    fn count(&mut self) {
+        if let View::Deck(s) = &self.view {
+            self.more = format!("{} {} / {}", tr("Slide"), s.at + 1, s.deck.all);
+        }
+    }
+    /// A slide has its pictures; now it can be painted.
+    fn slide(&mut self, i: usize, p: Vec<(String, Pixels)>) {
+        let View::Deck(s) = &mut self.view else { return };
+        s.asked.remove(&i);
+        let Some(slide) = s.deck.slides.get(i) else { return };
+        let pics: deck::Pictures = p.into_iter().map(|(n, p)| (n, bitmap(p))).collect();
+        let (w, h) = s.deck.size;
+        let make = |wide: u32| {
+            let k = wide as f32 / w;
+            let tall = (h * k).round().max(1.0) as u32;
+            self.gfx.offscreen(wide, tall, k, |p| deck::draw(p, slide, &pics)).map(|b| Bitmap::new(wide, tall, b)).ok()
+        };
+        if let Some(b) = (!s.small.contains_key(&i)).then(|| make((SMALL * self.scale) as u32)).flatten() {
+            s.small.insert(i, b);
+        }
+        if s.wide > 0 && i.abs_diff(s.at) <= 1 {
+            if let Some(b) = make(s.wide) {
+                s.large.insert(i, b);
+            }
+        }
+        self.paint_body();
     }
     fn appear(&mut self) {
         let h = hwnd(self.window);
@@ -664,7 +858,7 @@ impl Viewer {
         unsafe { CreateWindowExW(Default::default(), class, w!(""), WS_CHILD | WS_VISIBLE | style, 0, 0, 10, 10, Some(hwnd(self.window)), None, Some(GetModuleHandleW(None)?.into()), None) }
     }
     /// Text goes into a box of Windows, where it can be selected, copied and read aloud.
-    fn text_box(&self, t: &str, prose: bool) -> Result<HWND> {
+    fn text_box(&self, t: &str, prose: bool, rich: bool) -> Result<HWND> {
         unsafe {
             LoadLibraryW(w!("Msftedit.dll"))?;
             let mut style = WS_VSCROLL | WINDOW_STYLE((ES_MULTILINE | ES_READONLY) as u32);
@@ -682,6 +876,14 @@ impl Viewer {
             let mut f = CHARFORMATW { cbSize: size_of::<CHARFORMATW>() as u32, dwMask: CFM_COLOR | CFM_FACE | CFM_SIZE, yHeight: 210, crTextColor: colour(self.pal.text), ..Default::default() };
             for (to, c) in f.szFaceName.iter_mut().zip("Consolas".encode_utf16()) {
                 *to = c;
+            }
+            if rich {
+                // The box takes the text for what it is by its first letters, which are all of the oldest kind.
+                let s: Vec<u8> = t.bytes().chain([0]).collect();
+                let how = SETTEXTEX { flags: ST_DEFAULT, codepage: 1252 };
+                send(EM_SETTEXTEX, &how as *const _ as usize, s.as_ptr() as isize);
+                send(EM_SETSEL, 0, 0);
+                return Ok(h);
             }
             // For what comes, and for all of it.
             send(EM_SETCHARFORMAT, 0, &f as *const _ as isize);
@@ -752,7 +954,9 @@ impl Viewer {
     /// Room for a window in this one, which leaves the edges free to be dragged.
     fn inside(&self) -> Rect {
         let a = self.area();
-        rect(GAP, a.y, (a.w - GAP - EDGE).max(1.0), (a.h - EDGE).max(1.0))
+        // Something to read has a margin.
+        let left = if matches!(self.view, View::Text(_)) && extension(&self.path).starts_with('m') { 28.0 } else { GAP };
+        rect(left, a.y, (a.w - left - EDGE).max(1.0), (a.h - EDGE).max(1.0))
     }
     fn put(&self, h: HWND, a: Rect) {
         unsafe {
@@ -770,7 +974,10 @@ impl Viewer {
             let mut r = RECT::default();
             let _ = GetWindowRect(me, &mut r);
             let (cx, cy) = if self.out { ((r.left + r.right) / 2, (r.top + r.bottom) / 2) } else { (at.x + at.w / 2, at.y + at.h / 2) };
-            let (w, h) = fit(w, h, HEAD, (at.w as f32 / self.scale, at.h as f32 / self.scale));
+            let free = (at.w as f32 / self.scale, at.h as f32 / self.scale);
+            // Pictures, films and slides keep their shape.
+            let shaped = matches!(self.view, View::Picture { .. } | View::Media(_) | View::Deck(_));
+            let (w, h) = if shaped { fit(w, h, HEAD, free) } else { room(w, h, HEAD, free) };
             let (w, h) = (self.px(w), self.px(h));
             let x = (cx - w / 2).clamp(at.x, (at.x + at.w - w).max(at.x));
             let y = (cy - h / 2).clamp(at.y, (at.y + at.h - h).max(at.y));
@@ -779,14 +986,14 @@ impl Viewer {
     }
     fn button(&self, i: usize) -> Rect {
         let w = self.size().0;
-        rect(w - GAP / 2.0 - BUTTON * (3 - i) as f32, (HEAD - BUTTON) / 2.0, BUTTON, BUTTON)
+        rect(w - GAP / 2.0 - BUTTON * (5 - i) as f32, (HEAD - BUTTON) / 2.0, BUTTON, BUTTON)
     }
     fn bar(&self) -> Rect {
         let (w, h) = self.size();
         rect(64.0, h - FOOT, (w - 64.0 - 118.0).max(1.0), FOOT)
     }
     fn spot(&self, x: f32, y: f32) -> Option<Spot> {
-        for (i, s) in [Spot::Open, Spot::Reveal, Spot::Close].into_iter().enumerate() {
+        for (i, s) in [Spot::Before, Spot::After, Spot::Open, Spot::Reveal, Spot::Close].into_iter().enumerate() {
             if self.button(i).contains(x, y) {
                 return Some(s);
             }
@@ -828,31 +1035,41 @@ impl Viewer {
                 let Some(at) = self.spot(x1, y1) else { return };
                 self.grab = Some((at, x, y));
                 match at {
+                    Spot::Before => self.step(-1),
+                    Spot::After => self.step(1),
                     Spot::Open => self.open(),
                     Spot::Reveal => {
-                        util::reveal(&self.path);
+                        crate::files::reveal(&self.path, self.files.as_ref());
                         self.close();
                     }
                     Spot::Close => self.close(),
                     Spot::Play => self.pause(),
                     Spot::Seek => self.seek(x1),
                     Spot::Body if matches!(self.view, View::Media(_)) => self.pause(),
-                    Spot::Body => {}
+                    Spot::Body => self.press(x1, y1),
                 }
             }
             Ev::Release => self.grab = None,
-            Ev::Wheel(by, x, y) => self.wheel(by as f32 / 120.0, x as f32 / s, y as f32 / s),
+            Ev::Wheel(by, x, y, aside) => self.wheel(by as f32 / 120.0, x as f32 / s, y as f32 / s, aside),
             Ev::Key(k) => match VIRTUAL_KEY(k) {
-                VK_RETURN => self.open(),
+                VK_RETURN => self.enter(),
+                VK_LEFT => self.step(-1),
+                VK_RIGHT => self.step(1),
+                VK_BACK => {
+                    if let Some(p) = std::path::Path::new(&self.path).parent().map(|p| p.to_string_lossy().into_owned()) {
+                        self.show(p);
+                    }
+                }
                 VK_ESCAPE | VK_SPACE => self.close(),
-                VK_UP => self.scroll(-60.0),
-                VK_DOWN => self.scroll(60.0),
+                VK_UP => self.up_down(-1),
+                VK_DOWN => self.up_down(1),
                 VK_PRIOR => self.scroll(-self.area().h * 0.9),
                 VK_NEXT => self.scroll(self.area().h * 0.9),
                 VK_HOME => self.scroll(-1e9),
                 VK_END => self.scroll(1e9),
                 _ => {}
             },
+            Ev::Ask(Ask::Focus, _) => self.take_keys(),
             Ev::Ask(Ask::Close, _) | Ev::Close => self.close(),
             Ev::Ask(Ask::Toggle(p), _) if same(&p, &self.path) => self.close(),
             Ev::Ask(Ask::Toggle(p) | Ask::Switch(p), owner) => {
@@ -880,6 +1097,9 @@ impl Viewer {
     fn close(&mut self) {
         // At once; what takes time to let go comes after.
         unsafe {
+            if look::front() == self.window {
+                let _ = SetForegroundWindow(hwnd(self.owner.load(Relaxed)));
+            }
             let _ = ShowWindow(hwnd(self.window), SW_HIDE);
             let _ = SetWindowTextW(hwnd(self.window), &HSTRING::from(LEAVING));
         }
@@ -890,7 +1110,7 @@ impl Viewer {
     }
     fn open(&mut self) {
         util::earn_foreground();
-        util::open(&self.path);
+        crate::files::open(&self.path, self.files.as_ref());
         self.close();
     }
     fn point(&mut self, at: Option<Spot>) {
@@ -923,32 +1143,176 @@ impl Viewer {
             let _ = m.player.PlaybackSession().and_then(|s| s.SetPosition(t));
         }
     }
-    fn wheel(&mut self, by: f32, x: f32, y: f32) {
-        let a = self.area();
-        if let View::Picture { b, size, zoom, .. } = &mut self.view {
-            let shown = shown(b, *size, a);
-            *zoom = zoom.at(1.25f32.powf(by), (x - a.cx(), y - a.cy())).moved(0.0, 0.0, shown, (a.w, a.h));
-            self.paint_body();
-        } else {
-            self.scroll(-by * 90.0);
+    /// Show the next file, or the one before: in the order of Explorer if it is shown there, else by name.
+    fn step(&self, by: i32) {
+        let (owner, path, wire) = (self.owner.load(Relaxed), self.path.clone(), self.wire.clone());
+        look::thread("step", move || {
+            let there = if look::is_explorer(owner) { look::step(owner, &path, by) } else { None };
+            if let Some(p) = there.unwrap_or_else(|| look::neighbour(&path, by)) {
+                wire.send(News::Selected(p));
+            }
+        });
+    }
+    /// Look into what is chosen in a folder; anything else is opened.
+    fn enter(&mut self) {
+        match &self.view {
+            View::List { items, folder: true, chosen: Some(i), .. } if *i < items.len() => {
+                let p = std::path::Path::new(&self.path).join(&items[*i].name).to_string_lossy().into_owned();
+                self.show(p);
+            }
+            _ => self.open(),
         }
+    }
+    fn up_down(&mut self, by: i32) {
+        let a = self.area();
+        match &mut self.view {
+            View::List { items, folder: true, chosen, at, .. } if !items.is_empty() => {
+                let i = chosen.map_or(0, |c| (c as i64 + by as i64).clamp(0, items.len() as i64 - 1) as usize);
+                *chosen = Some(i);
+                // Into view.
+                let y = i as f32 * ROW;
+                *at = at.min(y).max(y + ROW + 2.0 * GAP - a.h).max(0.0);
+                self.paint_body();
+            }
+            View::Pages { .. } | View::List { .. } | View::Table { .. } | View::Deck(_) | View::Text(_) => self.scroll(by as f32 * 60.0),
+            // Nothing to move in here, so they do what they do in a list of files.
+            _ => self.step(by),
+        }
+    }
+    /// A click on what is shown.
+    fn press(&mut self, x: f32, y: f32) {
+        let a = self.area();
+        let (x, y) = (x - a.x, y - a.y);
+        match &mut self.view {
+            View::List { items, folder: true, chosen, at, .. } => {
+                let i = ((y - GAP + *at) / ROW).floor();
+                if i >= 0.0 && (i as usize) < items.len() {
+                    *chosen = Some(i as usize);
+                    self.enter();
+                    // From here on the arrow keys go through that folder.
+                    self.take_keys();
+                }
+            }
+            View::Table { t, wide, at, by } if y < GAP + ROW => {
+                let mut left = GAP - at.0;
+                let hit = wide.iter().position(|w| {
+                    left += w;
+                    x < left
+                });
+                let Some(i) = hit else { return };
+                let down = *by == Some((i, false));
+                t.sort(i, down);
+                *by = Some((i, down));
+                self.paint_body();
+            }
+            View::Deck(s) if x < strip(&s.deck) => {
+                let i = ((y - GAP + s.strip) / s.tall()).max(0.0) as usize;
+                self.go(i);
+            }
+            View::Deck(s) => {
+                let i = s.at + 1;
+                self.go(i);
+            }
+            _ => {}
+        }
+    }
+    /// Show this slide.
+    fn go(&mut self, i: usize) {
+        let h = self.area().h;
+        let View::Deck(s) = &mut self.view else { return };
+        s.at = i.min(s.deck.slides.len().saturating_sub(1));
+        // Its small picture comes into view, with those around it.
+        let (y, tall) = (s.at as f32 * s.tall(), s.tall());
+        s.strip = s.strip.min(y - tall).max(y + 2.0 * tall + GAP - h);
+        s.settle(h);
+        self.count();
+        self.paint_head();
+        self.paint_body();
+    }
+    fn wheel(&mut self, by: f32, x: f32, y: f32, aside: bool) {
+        let a = self.area();
+        match &mut self.view {
+            View::Picture { b, size, zoom, .. } => {
+                let shown = shown(b, *size, a);
+                *zoom = zoom.at(1.25f32.powf(by), (x - a.cx(), y - a.cy())).moved(0.0, 0.0, shown, (a.w, a.h));
+                self.paint_body();
+            }
+            View::Deck(s) if x >= strip(&s.deck) => {
+                self.turned -= by;
+                let n = self.turned.trunc();
+                self.turned -= n;
+                if n != 0.0 {
+                    let to = (s.at as f32 + n).max(0.0) as usize;
+                    self.go(to);
+                }
+            }
+            View::Deck(s) => {
+                s.strip -= by * 90.0;
+                s.settle(a.h);
+                self.paint_body();
+            }
+            View::Table { .. } if aside => self.slide_table(by * 90.0, 0.0),
+            View::Text(h) => unsafe {
+                let mut i = SCROLLINFO { cbSize: size_of::<SCROLLINFO>() as u32, fMask: SIF_RANGE | SIF_PAGE, ..Default::default() };
+                let _ = GetScrollInfo(*h, SB_VERT, &mut i);
+                let mut p = POINT::default();
+                SendMessageW(*h, EM_GETSCROLLPOS, None, Some(LPARAM(&mut p as *mut _ as isize)));
+                p.y = (p.y - (by * 90.0 * self.scale) as i32).clamp(0, (i.nMax - i.nPage as i32 + 1).max(0));
+                SendMessageW(*h, EM_SETSCROLLPOS, None, Some(LPARAM(&p as *const _ as isize)));
+            },
+            _ => self.scroll(-by * 90.0),
+        }
+    }
+    fn slide_table(&mut self, dx: f32, dy: f32) {
+        let a = self.area();
+        if let View::Table { t, wide, at, .. } = &mut self.view {
+            let (w, h) = (wide.iter().sum::<f32>() + 2.0 * GAP, (t.rows.len() + 1) as f32 * ROW + 2.0 * GAP);
+            *at = ((at.0 - dx).clamp(0.0, (w - a.w).max(0.0)), (at.1 - dy).clamp(0.0, (h - a.h).max(0.0)));
+        }
+        self.paint_body();
     }
     fn drag(&mut self, dx: f32, dy: f32) {
         let a = self.area();
-        if let View::Picture { b, size, zoom, .. } = &mut self.view {
-            let shown = shown(b, *size, a);
-            *zoom = zoom.moved(dx, dy, shown, (a.w, a.h));
-            self.paint_body();
+        match &mut self.view {
+            View::Picture { b, size, zoom, .. } => {
+                let shown = shown(b, *size, a);
+                *zoom = zoom.moved(dx, dy, shown, (a.w, a.h));
+                self.paint_body();
+            }
+            View::Table { .. } => self.slide_table(dx, dy),
+            _ => {}
         }
-    }
-    fn scrolls(&self) -> bool {
-        matches!(self.view, View::Pages { .. } | View::List { .. })
     }
     fn scroll(&mut self, by: f32) {
         let a = self.area();
-        let tall = match &self.view {
+        let tall = match &mut self.view {
             View::Pages { pdf, .. } => pages(pdf, a.w).last().map_or(0.0, |r| r.bottom() + GAP),
             View::List { items, .. } => items.len() as f32 * ROW + 2.0 * GAP,
+            View::Table { .. } => return self.slide_table(0.0, -by),
+            View::Deck(s) => {
+                s.settle(a.h);
+                let to = match by {
+                    b if b <= -1e9 => 0,
+                    b if b >= 1e9 => usize::MAX,
+                    b if b < 0.0 => s.at.saturating_sub(1),
+                    b if b > 0.0 => s.at + 1,
+                    _ => return,
+                };
+                return self.go(to);
+            }
+            View::Text(h) => {
+                let how = match by {
+                    b if b <= -1e9 => SB_TOP,
+                    b if b >= 1e9 => SB_BOTTOM,
+                    b if b < -90.0 => SB_PAGEUP,
+                    b if b > 90.0 => SB_PAGEDOWN,
+                    b if b < 0.0 => SB_LINEUP,
+                    b if b > 0.0 => SB_LINEDOWN,
+                    _ => return,
+                };
+                unsafe { SendMessageW(*h, WM_VSCROLL, Some(WPARAM(how.0 as usize)), Some(LPARAM(0))) };
+                return;
+            }
             _ => return,
         };
         if let View::Pages { at, .. } | View::List { at, .. } = &mut self.view {
@@ -999,7 +1363,7 @@ impl Viewer {
         let line = |size, weight, color| TextStyle { size, weight, align: Align::Left, color, wrap: false };
         self.layer_at(&self.head, rect(0.0, 0.0, self.size().0, HEAD), |p| {
             let mut a = p.area().inset(14.0, 0.0);
-            a.cut_right(BUTTON * 3.0);
+            a.cut_right(BUTTON * 5.0);
             let i = a.cut_left(26.0).center(26.0, 26.0);
             match &self.icon {
                 Some(b) => p.image_fit(b, i, 1.0),
@@ -1008,7 +1372,7 @@ impl Viewer {
             a.cut_left(10.0);
             p.text(file_name(&self.path), rect(a.x, 8.0, a.w, 20.0), line(13.5, 600, c.text));
             p.text(&self.about(), rect(a.x, 27.0, a.w, 16.0), line(11.5, 400, c.dim));
-            for (n, (s, gl)) in [(Spot::Open, g::WINDOW), (Spot::Reveal, g::FOLDER), (Spot::Close, g::CLOSE)].into_iter().enumerate() {
+            for (n, (s, gl)) in [(Spot::Before, g::LEFT), (Spot::After, g::RIGHT), (Spot::Open, g::WINDOW), (Spot::Reveal, g::FOLDER), (Spot::Close, g::CLOSE)].into_iter().enumerate() {
                 let r = self.button(n);
                 if self.hover == Some(s) {
                     p.fill(r.inset(2.0, 2.0), 9.0, c.track);
@@ -1063,10 +1427,39 @@ impl Viewer {
             let missing: Vec<(usize, u32)> =
                 near.iter().map(|i| (*i, (all[*i].w * scale).round() as u32)).filter(|(i, w)| ready.get(i).is_none_or(|b| b.w.abs_diff(*w) > 2) && asked.insert(*i)).collect();
             if !missing.is_empty() {
-                let pdf = pdf.clone();
+                let (pdf, wire) = (pdf.clone(), wire.clone());
                 look::thread("pages", move || {
                     for (i, w) in missing {
                         if !wire.send(News::Page(turn, i, pdf.page(i, w).ok())) {
+                            return;
+                        }
+                    }
+                });
+            }
+        }
+        if let View::Deck(s) = &mut self.view {
+            let tall = s.tall();
+            let w = (large(&s.deck, a).w * scale).round().max(1.0) as u32;
+            if s.wide != w {
+                s.wide = w;
+                s.large.clear();
+                s.asked.clear();
+            }
+            let (now, strip) = (s.at, s.strip);
+            s.large.retain(|i, _| i.abs_diff(now) <= 1);
+            // The one shown first, then its neighbours, then the small ones in view.
+            let all = s.deck.slides.len();
+            let mut need: Vec<usize> = [Some(now), now.checked_add(1), now.checked_sub(1)].into_iter().flatten().filter(|i| *i < all && !s.large.contains_key(i)).collect();
+            need.extend(((strip / tall) as usize..all).take_while(|i| *i as f32 * tall < strip + a.h).filter(|i| !s.small.contains_key(i)));
+            need.retain(|i| s.asked.insert(*i));
+            if !need.is_empty() {
+                let (deck, file, wire) = (s.deck.clone(), s.file.clone(), wire.clone());
+                look::thread("slides", move || {
+                    let Some(z) = Zip::open(&file) else { return };
+                    for i in need {
+                        let names = deck::pictures(&deck.slides[i]);
+                        let pics = names.into_iter().filter_map(|n| Some((n.to_string(), image::decode(&z.read(n)?, 1800).ok()?))).collect();
+                        if !wire.send(News::Slide(turn, i, pics)) {
                             return;
                         }
                     }
@@ -1100,7 +1493,7 @@ impl Viewer {
                         }
                     }
                 }
-                View::List { items, all, at } => {
+                View::List { items, all, at, chosen, .. } => {
                     if items.is_empty() {
                         p.text(tr("Nothing in here"), r, center(13.0, 400, c.faint));
                     }
@@ -1109,7 +1502,9 @@ impl Viewer {
                         if !p.sees(q) {
                             continue;
                         }
-                        if i % 2 == 0 {
+                        if *chosen == Some(i) {
+                            p.fill(q, 8.0, c.accent.alpha(0.3));
+                        } else if i % 2 == 0 {
                             p.fill(q, 8.0, c.card);
                         }
                         let mut q = q.inset(10.0, 0.0);
@@ -1124,6 +1519,65 @@ impl Viewer {
                     let end = GAP + items.len() as f32 * ROW - at;
                     if *all > items.len() && end < r.h {
                         p.text("…", rect(0.0, end - 4.0, r.w, GAP + 4.0), center(13.0, 600, c.dim));
+                    }
+                }
+                View::Table { t, wide, at, by } => {
+                    let line =
+                        |color, right: bool, weight| TextStyle { size: if weight > 400 { 12.5 } else { 13.0 }, weight, align: if right { Align::Right } else { Align::Left }, color, wrap: false };
+                    let one = |s: &str| s.replace(['\r', '\n'], " ");
+                    let top = GAP + ROW;
+                    p.clip(rect(0.0, top, r.w, r.h - top));
+                    for (i, row) in t.rows.iter().enumerate().skip((at.1 / ROW) as usize).take((r.h / ROW) as usize + 2) {
+                        let y = top + i as f32 * ROW - at.1;
+                        if i % 2 == 0 {
+                            p.fill(rect(GAP, y, r.w - 2.0 * GAP, ROW), 6.0, c.card);
+                        }
+                        let mut x = GAP - at.0;
+                        for (j, cell) in row.iter().enumerate() {
+                            let q = rect(x + 10.0, y, wide[j] - 20.0, ROW);
+                            if p.sees(q) && !cell.is_empty() {
+                                p.text(&one(cell), q, line(c.text, t.numbers[j], 400));
+                            }
+                            x += wide[j];
+                        }
+                    }
+                    p.unclip();
+                    // The names stay when the rows go.
+                    p.fill(rect(GAP, GAP / 2.0, r.w - 2.0 * GAP, ROW), 8.0, c.track);
+                    let mut x = GAP - at.0;
+                    for (j, name) in t.head.iter().enumerate() {
+                        let mut q = rect(x + 10.0, GAP / 2.0, wide[j] - 20.0, ROW);
+                        if p.sees(q) {
+                            if let Some((_, down)) = by.filter(|b| b.0 == j) {
+                                p.icon(if down { g::DOWN } else { g::UP }, q.cut_right(12.0), 9.0, c.accent);
+                                q.cut_right(4.0);
+                            }
+                            p.text(&one(name), q, line(c.text, t.numbers[j], 600));
+                        }
+                        x += wide[j];
+                    }
+                }
+                View::Deck(s) => {
+                    if strip(&s.deck) > 0.0 {
+                        for i in 0..s.deck.slides.len() {
+                            let q = rect((STRIP - SMALL) / 2.0 + 4.0, GAP + i as f32 * s.tall() - s.strip, SMALL, s.tall() - GAP);
+                            if !p.sees(q) {
+                                continue;
+                            }
+                            if i == s.at {
+                                p.stroke(q.inset(-4.0, -4.0), 5.0, 2.5, c.accent);
+                            }
+                            match s.small.get(&i) {
+                                Some(b) => p.image_part(b, q, [0.0; 4]),
+                                None => p.fill(q, 2.0, c.track),
+                            }
+                        }
+                    }
+                    let q = large(&s.deck, a);
+                    // Until it is sharp, the small one does.
+                    match s.large.get(&s.at).or(s.small.get(&s.at)) {
+                        Some(b) => p.image_part(b, q, [0.0; 4]),
+                        None => p.fill(q, 2.0, c.track),
                     }
                 }
                 View::Media(m) if m.film.is_none() => match &m.art {
@@ -1162,6 +1616,21 @@ fn shown(b: &Bitmap, size: (f32, f32), a: Rect) -> (f32, f32) {
     let (w, h) = (b.w as f32, b.h as f32);
     let k = (a.w / w).min(a.h / h).min(size.0 / w);
     (w * k, h * k)
+}
+/// How much room the small slides take; a single one needs none.
+fn strip(d: &Deck) -> f32 {
+    if d.slides.len() > 1 {
+        STRIP
+    } else {
+        0.0
+    }
+}
+/// The place of the slide that is shown, in the area for it.
+fn large(d: &Deck, a: Rect) -> Rect {
+    let left = strip(d);
+    let r = rect(left, 0.0, (a.w - left).max(1.0), a.h).inset(GAP, GAP);
+    let k = (r.w / d.size.0).min(r.h / d.size.1).max(0.01);
+    r.center(d.size.0 * k, d.size.1 * k)
 }
 /// The places of the pages below each other, all of the width of the first or less.
 fn pages(pdf: &Pdf, w: f32) -> Vec<Rect> {
