@@ -25,6 +25,7 @@ pub mod g {
     pub const PAUSE: char = '\u{F8AE}';
     pub const NEXT: char = '\u{F8AD}';
     pub const PREV: char = '\u{F8AC}';
+    pub const CHAT: char = '\u{E8BD}';
     pub const BELL: char = '\u{EA8F}';
     pub const CALENDAR: char = '\u{E787}';
     pub const ADD: char = '\u{E710}';
@@ -37,6 +38,7 @@ pub mod g {
     pub const RIGHT: char = '\u{E76C}';
     pub const LEFT: char = '\u{E76B}';
     pub const DOWN: char = '\u{E70D}';
+    pub const UP: char = '\u{E70E}';
     pub const BACK: char = '\u{E72B}';
     pub const FOLDER: char = '\u{E8B7}';
     pub const FILE: char = '\u{E8A5}';
@@ -44,6 +46,7 @@ pub mod g {
     pub const CALC: char = '\u{E8EF}';
     pub const COPY: char = '\u{E8C8}';
     pub const PASTE: char = '\u{E77F}';
+    pub const VIDEO: char = '\u{E714}';
     pub const CAMERA: char = '\u{E722}';
     pub const MIC: char = '\u{E720}';
     pub const SUN: char = '\u{E706}';
@@ -412,5 +415,5 @@ pub fn bytes(n: u64) -> String {
         _ => (n / 1024.0, "KB"),
     };
     let s = if v >= 100.0 || u == "KB" { format!("{v:.0}") } else { format!("{v:.1}") };
-    format!("{} {u}", if smooth_core::i18n::polish() { s.replace('.', ",") } else { s })
+    format!("{} {u}", smooth_core::i18n::decimal(s))
 }

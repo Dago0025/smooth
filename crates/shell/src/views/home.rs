@@ -8,13 +8,18 @@ use smooth_core::i18n::{capital, long_date, month, tr, weekday_short};
 use smooth_core::stash::StashKind;
 use smooth_core::{rect, Rect};
 
-const W: f32 = 456.0;
+const W: f32 = 580.0;
 const PAD: f32 = 18.0;
-const LIST: f32 = 186.0;
+const LIST: f32 = 310.0;
+const EVENT: f32 = 40.0;
+/// On a low screen the list gives way, so that the calendar can be seen whole.
+fn list_height(st: &State, ctx: Ctx) -> f32 {
+    (LIST - (full(st) - crate::layout::room(ctx)).max(0.0)).max(124.0)
+}
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
-    [(h.stash, Tab::Stash), (h.todo, Tab::Todo), (h.notifications, Tab::Notes)].into_iter().filter(|t| t.0).map(|t| t.1).collect()
+    [(h.stash, Tab::Stash), (h.todo, Tab::Todo), (h.notifications && h.chats, Tab::Chats), (h.notifications, Tab::Notes)].into_iter().filter(|t| t.0).map(|t| t.1).collect()
 }
 /// The tab on show; the chosen one may have been switched off.
 fn tab(st: &State) -> Option<Tab> {
@@ -30,17 +35,19 @@ fn weeks(st: &State) -> usize {
     ((first.days() - start.days()) as usize + first.month_len() as usize).div_ceil(7)
 }
 fn agenda_height(st: &State) -> f32 {
-    let n = st.agenda(st.day).len();
-    if n == 0 {
-        40.0
-    } else {
-        n.min(4) as f32 * 40.0
-    }
+    st.agenda(st.day).len().max(1) as f32 * EVENT
 }
 
 pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
+    let less = if tab(st).is_some() && !whole(st) { LIST - list_height(st, ctx) } else { 0.0 };
+    (W.min(ctx.w - 24.0), (full(st) - less).min(crate::layout::room(ctx)))
+}
+fn full(st: &State) -> f32 {
     let h = &st.cfg.home;
     let mut y = PAD + 50.0 + 12.0;
+    if whole(st) {
+        return y + calendar_height(st);
+    }
     if h.media && st.track.is_some() {
         y += 116.0 + 10.0;
     }
@@ -51,9 +58,16 @@ pub fn size(st: &State, ctx: Ctx) -> (f32, f32) {
         y += 36.0 + 10.0 + LIST + 10.0;
     }
     if h.calendar {
-        y += 34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0 + PAD - 4.0;
+        y += calendar_height(st);
     }
-    (W, y.min(ctx.h - 24.0))
+    y
+}
+fn calendar_height(st: &State) -> f32 {
+    34.0 + 22.0 + weeks(st) as f32 * 40.0 + 8.0 + agenda_height(st) + 8.0 + 40.0 + PAD - 4.0
+}
+/// The day has the panel to itself.
+fn whole(st: &State) -> bool {
+    st.whole_day && st.cfg.home.calendar
 }
 
 pub fn draw(ui: &mut Ui) {
@@ -78,6 +92,9 @@ pub fn draw(ui: &mut Ui) {
     ui.text(&greeting(st), rect(head.x, head.y + 2.0, head.w, 26.0), 19.0, 600, c.text);
     ui.text(&capital(&long_date(st.today())), rect(head.x, head.y + 28.0, head.w, 18.0), 12.5, 400, c.dim);
 
+    if whole(st) {
+        return calendar(ui, a);
+    }
     if h.media && st.track.is_some() {
         media(ui, a.cut_top(116.0));
         a.cut_top(10.0);
@@ -92,15 +109,16 @@ pub fn draw(ui: &mut Ui) {
             .map(|t| {
                 let (name, n) = match t {
                     Tab::Stash => (tr("Stash"), 0),
-                    Tab::Todo => (tr("To do"), st.todos.iter().filter(|t| !t.done).count()),
-                    Tab::Notes => (tr("Notifications"), st.unread()),
+                    Tab::Todo => (tr("To do"), st.to_do().iter().filter(|t| !t.done).count()),
+                    Tab::Chats => (tr("Chats"), st.notes_on(t).count()),
+                    Tab::Notes => (tr("Notifications"), st.notes_on(t).count()),
                 };
                 (if n > 0 { format!("{name}  {n}") } else { name.to_string() }, t == on, Act::Tab(t))
             })
             .collect();
         ui.segments(a.cut_top(36.0), &items);
         a.cut_top(10.0);
-        let mut list = a.cut_top(LIST);
+        let mut list = a.cut_top(list_height(st, ui.ctx));
         a.cut_top(10.0);
         if on == Tab::Todo {
             ui.field(list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
@@ -111,11 +129,12 @@ pub fn draw(ui: &mut Ui) {
             match on {
                 Tab::Stash => ui.empty(list, g::STASH, tr("Nothing here yet"), tr("What you copy waits here for you")),
                 Tab::Todo => ui.empty(list, g::TODO, tr("All done"), tr("Write down what you must not forget")),
-                Tab::Notes if st.notes_denied => {
+                Tab::Notes | Tab::Chats if st.notes_denied => {
                     ui.empty(rect(list.x, list.y, list.w, list.h - 40.0), g::BELL, tr("Windows is not sharing notifications"), tr("Allow access in Windows settings"));
                     let b = rect(list.cx() - 80.0, list.bottom() - 44.0, 160.0, 32.0);
                     ui.button(b, None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-notifications".into()));
                 }
+                Tab::Chats => ui.empty(list, g::CHAT, tr("No messages"), "WhatsApp, Telegram, Google Chat, Google Meet"),
                 Tab::Notes => ui.empty(list, g::BELL, tr("No notifications"), tr("Enjoy the quiet")),
             }
         } else {
@@ -169,18 +188,32 @@ fn media(ui: &mut Ui, r: Rect) {
         ui.text(&countdown(now as i64), keys.cut_left(w), 11.5, 400, c.dim);
         ui.right(&countdown(t.duration as i64), keys.cut_right(w), 11.5, 400, c.dim);
     }
-    let m = keys.center(128.0, 32.0);
     use smooth_platform::media::Cmd;
+    transport_keys(ui, keys, t.playing, t.can_prev.then_some(Cmd::Prev), Some(Cmd::Toggle), t.can_next.then_some(Cmd::Next));
+}
+
+pub(super) fn transport_keys(
+    ui: &mut Ui,
+    keys: Rect,
+    playing: bool,
+    prev: Option<smooth_platform::media::Cmd>,
+    toggle: Option<smooth_platform::media::Cmd>,
+    next: Option<smooth_platform::media::Cmd>,
+) {
+    let c = ui.c;
+    let m = keys.center(128.0, 32.0);
     let [p, k, n] = [0.0, 48.0, 96.0].map(|x| rect(m.x + x, m.y, 32.0, 32.0));
-    if t.can_prev {
-        ui.icon_button(p, g::PREV, tr("Previous"), Act::Media(Cmd::Prev));
+    if let Some(cmd) = prev {
+        ui.icon_button(p, g::PREV, tr("Previous"), Act::Media(cmd));
     }
-    ui.p.circle(k.cx(), k.cy(), 16.0, c.text);
-    let ink = if c.dark { smooth_core::color::rgb(0x111114) } else { smooth_core::color::Color::WHITE };
-    ui.p.icon(if t.playing { g::PAUSE } else { g::PLAY }, k, 14.0, ink);
-    ui.spot(k, if t.playing { tr("Pause") } else { tr("Play") }, 16.0, Act::Media(Cmd::Toggle));
-    if t.can_next {
-        ui.icon_button(n, g::NEXT, tr("Next"), Act::Media(Cmd::Next));
+    if let Some(cmd) = toggle {
+        ui.p.circle(k.cx(), k.cy(), 16.0, c.text);
+        let ink = if c.dark { smooth_core::color::rgb(0x111114) } else { smooth_core::color::Color::WHITE };
+        ui.p.icon(if playing { g::PAUSE } else { g::PLAY }, k, 14.0, ink);
+        ui.spot(k, if playing { tr("Pause") } else { tr("Play") }, 16.0, Act::Media(cmd));
+    }
+    if let Some(cmd) = next {
+        ui.icon_button(n, g::NEXT, tr("Next"), Act::Media(cmd));
     }
 }
 
@@ -218,15 +251,15 @@ fn timer(ui: &mut Ui, r: Rect) {
 fn rows(st: &State, t: Tab) -> usize {
     match t {
         Tab::Stash => st.stash.items.len(),
-        Tab::Todo => st.todos.len(),
-        Tab::Notes => st.notes.len(),
+        Tab::Todo => st.to_do().len(),
+        Tab::Notes | Tab::Chats => st.notes_on(t).count(),
     }
 }
 fn row_height(t: Tab) -> f32 {
     match t {
         Tab::Stash => 46.0,
         Tab::Todo => 36.0,
-        Tab::Notes => 62.0,
+        Tab::Notes | Tab::Chats => 62.0,
     }
 }
 pub fn ago(st: &State, utc: i64) -> String {
@@ -241,8 +274,14 @@ pub fn ago(st: &State, utc: i64) -> String {
 
 pub fn body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
-    let Some(t) = tab(st) else { return };
     let mut a = ui.p.area();
+    if whole(st) {
+        for e in &st.agenda(st.day) {
+            event(ui, a.cut_top(EVENT), e);
+        }
+        return;
+    }
+    let Some(t) = tab(st) else { return };
     let h = row_height(t);
     match t {
         Tab::Stash => {
@@ -275,26 +314,32 @@ pub fn body(ui: &mut Ui) {
             ui.button(clear, None, tr("Clear everything"), Kind::Quiet, Act::StashClear);
         }
         Tab::Todo => {
-            for (i, t) in st.todos.iter().enumerate() {
+            for t in &st.to_do() {
                 let mut r = a.cut_top(h);
                 let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
-                let s = ui.spot(hit, &t.text, 10.0, Act::TodoDone(i));
+                let s = ui.spot(hit, &t.title, 10.0, t.act.clone());
                 s.role = Role::Toggle(t.done);
                 r.cut_left(8.0);
                 let b = r.cut_left(20.0).center(18.0, 18.0);
-                if t.done {
-                    ui.p.fill(b, 6.0, c.accent);
-                    ui.p.icon(g::CHECK, b, 11.0, c.on_accent);
-                } else {
-                    ui.p.stroke(b, 6.0, 1.6, c.faint);
-                }
+                tick(ui, b, t.done);
                 r.cut_left(10.0);
-                ui.icon_button(r.cut_right(30.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), Act::TodoDelete(i));
-                ui.text(&t.text, r, 13.0, 400, if t.done { c.faint } else { c.text });
+                let end = r.cut_right(30.0).center(26.0, 26.0);
+                match t.own {
+                    Some(i) => drop(ui.icon_button(end, g::CLOSE, tr("Delete"), Act::TodoDelete(i))),
+                    None if !t.link.is_empty() => drop(ui.icon_button(end, g::WINDOW, tr("Open in Google"), Act::Url(t.link.clone()))),
+                    None => {}
+                }
+                if let Some(d) = t.late {
+                    let day = format!("{} {} {}", weekday_short(d.weekday()).trim_end_matches('.'), d.d, month(d.m).chars().take(3).collect::<String>().to_lowercase());
+                    let w = ui.p.measure(&day, 11.5, 400) + 4.0;
+                    ui.right(&day, r.cut_right(w), 11.5, 400, c.warn);
+                    r.cut_right(8.0);
+                }
+                ui.text(&t.title, r, 13.0, 400, if t.done { c.faint } else { c.text });
             }
         }
-        Tab::Notes => {
-            for n in &st.notes {
+        Tab::Notes | Tab::Chats => {
+            for n in st.notes_on(t) {
                 let mut r = a.cut_top(h);
                 let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
                 ui.spot(hit, &format!("{}: {}. {}", n.app, n.title, n.body), 12.0, Act::NoteOpen(n.id));
@@ -302,12 +347,15 @@ pub fn body(ui: &mut Ui) {
                 ui.sender(n, r.cut_left(34.0).center(32.0, 32.0));
                 r.cut_left(10.0);
                 ui.icon_button(r.cut_right(30.0).center(28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
-                ui.right(&ago(st, n.at), rect(r.right() - 60.0, r.y + 8.0, 56.0, 16.0), 11.5, 400, c.faint);
-                ui.text(&n.title, rect(r.x, r.y + 6.0, r.w - 64.0, 20.0), 13.0, 600, c.text);
+                let from = n.chat.filter(|_| t == Tab::Chats).map_or(String::new(), |c| format!("{} · ", c.name()));
+                let when = format!("{from}{}", ago(st, n.at));
+                let w = (ui.p.measure(&when, 11.5, 400) + 4.0).max(56.0);
+                ui.right(&when, rect(r.right() - w - 4.0, r.y + 8.0, w, 16.0), 11.5, 400, c.faint);
+                ui.text(&n.title, rect(r.x, r.y + 6.0, r.w - w - 8.0, 20.0), 13.0, 600, c.text);
                 let body = if n.body.is_empty() { n.app.clone() } else { n.body.replace('\n', " ") };
                 ui.p.text(&body, rect(r.x, r.y + 25.0, r.w, 32.0), smooth_compose::TextStyle { size: 12.0, weight: 400, align: Align::Left, color: c.dim, wrap: true });
             }
-            ui.button(a.center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear);
+            ui.button(a.center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear(t));
         }
     }
 }
@@ -317,6 +365,12 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     let monday = st.cfg.general.week_starts_monday;
     let today = st.today();
     let mut head = a.cut_top(34.0);
+    if whole(st) {
+        ui.icon_button(head.cut_left(34.0).center(28.0, 28.0), g::BACK, tr("Back"), Act::WholeDay(false));
+        head.cut_left(4.0);
+    }
+    let there = head.cut_right(34.0).center(28.0, 28.0);
+    ui.icon_button(there, g::WINDOW, tr("Open Google Calendar"), Act::Url(smooth_core::ics::google_day(st.day, st.month))).tip = Some(tr("Open Google Calendar").into());
     let step = |n: i64| Act::Day(if st.month { st.day.add_months(n as i32) } else { st.day.add(n * 7) });
     ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::RIGHT, tr("Later"), step(1));
     ui.icon_button(head.cut_right(30.0).center(28.0, 28.0), g::LEFT, tr("Earlier"), step(-1));
@@ -353,9 +407,10 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
                 c.text
             };
             ui.center(&d.d.to_string(), rect(q.x, q.y - 1.0, q.w, q.h - 4.0), 13.5, 600, col);
-            for k in 0..st.agenda(d).len().min(3) {
-                let n = st.agenda(d).len().min(3) as f32;
-                ui.p.circle(q.cx() + (k as f32 - (n - 1.0) / 2.0) * 5.0, q.bottom() - 6.5, 1.7, if on { c.on_accent } else { c.accent });
+            let there = st.agenda(d);
+            let n = there.len().min(3) as f32;
+            for (k, e) in there.iter().take(3).enumerate() {
+                ui.p.circle(q.cx() + (k as f32 - (n - 1.0) / 2.0) * 5.0, q.bottom() - 6.5, 1.7, if on { c.on_accent } else { e.color.unwrap_or(c.accent) });
             }
             ui.spot(q, &long_date(d), 12.0, Act::Day(d)).role = Role::Radio(on);
         }
@@ -365,28 +420,83 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     if list.is_empty() {
         ui.text(tr("Nothing planned"), a.cut_top(40.0).inset(4.0, 0.0), 13.0, 400, c.dim);
     }
-    for (i, (start, end, title, place, own)) in list.iter().take(4).enumerate() {
-        let mut r = a.cut_top(40.0).inset(0.0, 2.0);
-        ui.p.fill(r, 11.0, c.card);
-        let all_day = end - start >= 86400 || minutes(*start) == 0 && (own.is_some() || end > start && minutes(*end) == 0);
-        let past = if all_day { st.day < today } else { *end.max(start) < st.now };
-        ui.p.fill(rect(r.x + 7.0, r.y + 8.0, 3.0, r.h - 16.0), 1.5, if past { c.faint } else { c.accent });
-        r.cut_left(18.0);
-        let when = if all_day { tr("All day").to_string() } else { clock(minutes(*start), st.h24()) };
-        ui.text(&when, r.cut_left(62.0), 12.5, 600, c.dim);
-        if let Some(k) = own {
-            ui.icon_button(r.cut_right(32.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), Act::EventDelete(*k));
+    // What is left once the field below has its place. The panel is as high as the day needs, if the screen is.
+    let fits = ((a.h - 48.0 + 5.0) / EVENT).floor().max(1.0) as usize;
+    if whole(st) && !list.is_empty() {
+        let r = a.cut_top(fits.min(list.len()) as f32 * EVENT);
+        ui.out.body = Some((r, list.len() as f32 * EVENT));
+    } else {
+        let seen = if list.len() > fits { fits - 1 } else { list.len() };
+        // When not all of today has a place, what is over gives way first.
+        let over = if st.day == today { list.iter().filter(|e| e.end.max(e.start) < st.now).count() } else { 0 };
+        let from = over.min(list.len() - seen);
+        for e in &list[from..from + seen] {
+            event(ui, a.cut_top(EVENT), e);
         }
-        if i == 3 && list.len() > 4 {
-            ui.right(&format!("+{}", list.len() - 4), r.cut_right(34.0).inset(6.0, 0.0), 12.0, 600, c.dim);
-        }
-        let w = ui.p.measure(title, 13.0, 400).min(r.w);
-        ui.text(title, r, 13.0, 400, if past { c.dim } else { c.text });
-        if !place.is_empty() && r.w - w > 60.0 {
-            ui.text(place, rect(r.x + w + 10.0, r.y, r.w - w - 18.0, r.h), 12.0, 400, c.faint);
+        if seen < list.len() {
+            let r = a.cut_top(EVENT).inset(0.0, 4.0);
+            ui.button(r, None, &tr("{} more").replace("{}", &(list.len() - seen).to_string()), Kind::Quiet, Act::WholeDay(true));
         }
     }
     a.cut_top(8.0);
     let hint = if st.day == today { tr("Add to today: lunch 13:00") } else { tr("Add to this day: lunch 13:00") };
-    ui.field(a.cut_top(40.0), Field::Agenda, hint, Some(g::ADD), 13.0);
+    let line = a.cut_top(40.0);
+    ui.field(line, Field::Agenda, hint, Some(g::ADD), 13.0);
+    // Where it will go.
+    if let Some(t) = st.target().filter(|_| st.draft(Field::Agenda).is_empty()) {
+        let w = ui.p.measure(&t.name, 11.5, 400).min(110.0);
+        ui.p.circle(line.right() - w - 24.0, line.cy(), 3.5, t.color.unwrap_or(c.accent));
+        ui.right(&t.name, rect(line.right() - w - 16.0, line.y, w + 2.0, line.h), 11.5, 400, c.faint);
+    }
+}
+
+fn tick(ui: &Ui, b: Rect, done: bool) {
+    let c = ui.c;
+    if done {
+        ui.p.fill(b, 6.0, c.accent);
+        ui.p.icon(g::CHECK, b, 11.0, c.on_accent);
+    } else {
+        ui.p.stroke(b, 6.0, 1.6, c.faint);
+    }
+}
+
+fn event(ui: &mut Ui, r: Rect, e: &Entry) {
+    let (st, c) = (ui.st, ui.c);
+    let (Entry { title, place, own, .. }, start, end) = (e, e.start, e.end);
+    let mut r = r.inset(0.0, 2.0);
+    ui.p.fill(r, 11.0, c.card);
+    if let Some((id, done)) = &e.task {
+        ui.spot(r, title, 11.0, Act::TaskDone(id.clone())).role = Role::Toggle(*done);
+        r.cut_left(10.0);
+        tick(ui, r.cut_left(18.0).center(18.0, 18.0), *done);
+        r.cut_left(10.0);
+        if !e.link.is_empty() {
+            ui.icon_button(r.cut_right(32.0).center(26.0, 26.0), g::WINDOW, tr("Open in Google"), Act::Url(e.link.clone()));
+        }
+        ui.text(title, r, 13.0, 400, if *done { c.faint } else { c.text });
+        return;
+    }
+    let all_day = end - start >= 86400 || minutes(start) == 0 && (own.is_some() || end > start && minutes(end) == 0);
+    let past = if all_day { st.day < st.today() } else { end.max(start) < st.now };
+    ui.p.fill(rect(r.x + 7.0, r.y + 8.0, 3.0, r.h - 16.0), 1.5, if past { c.faint } else { e.color.unwrap_or(c.accent) });
+    if !e.link.is_empty() {
+        ui.spot(r, &format!("{title}. {}", tr("Open in Google Calendar")), 11.0, Act::Url(e.link.clone()));
+    }
+    r.cut_left(18.0);
+    let when = if all_day { tr("All day").to_string() } else { clock(minutes(start), st.h24()) };
+    ui.text(&when, r.cut_left(62.0), 12.5, 600, c.dim);
+    if let Some(k) = own {
+        ui.icon_button(r.cut_right(32.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), Act::EventDelete(*k));
+    }
+    if !e.meet.is_empty() && !past {
+        let w = ui.p.measure(tr("Join"), 12.5, 600) + 42.0;
+        let b = r.cut_right(w + 5.0).center(w, 26.0);
+        ui.button(b, Some(g::VIDEO), tr("Join"), if start <= st.now + 600 { Kind::Primary } else { Kind::Normal }, Act::Url(e.meet.clone())).label = format!("{}: {title}", tr("Join"));
+        r.cut_right(4.0);
+    }
+    let w = ui.p.measure(title, 13.0, 400).min(r.w);
+    ui.text(title, r, 13.0, 400, if past { c.dim } else { c.text });
+    if !place.is_empty() && r.w - w > 60.0 {
+        ui.text(place, rect(r.x + w + 10.0, r.y, r.w - w - 18.0, r.h), 12.0, 400, c.faint);
+    }
 }

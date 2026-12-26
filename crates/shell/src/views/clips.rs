@@ -21,7 +21,7 @@ const CELL: f32 = 138.0;
 pub const PAGE: usize = 6;
 
 pub fn size(ctx: Ctx) -> (f32, f32) {
-    (800.0f32.min(ctx.w - 24.0), (PAD + TOP + 12.0 + LIST + 12.0 + 20.0 + PAD).min(ctx.h - 24.0))
+    (800.0f32.min(ctx.w - 24.0), (PAD + TOP + 12.0 + LIST + 12.0 + 20.0 + PAD).min(crate::layout::room(ctx)))
 }
 fn grid(st: &State) -> bool {
     st.sort == Sort::Pictures
@@ -345,7 +345,7 @@ pub fn shot_size(st: &State) -> (f32, f32) {
     let shape = shot_item(st).and_then(|i| i.picture).map_or(0.6, |p| p.h as f32 / p.w.max(1) as f32);
     (SHOT_W, SHOT_PAD + ((SHOT_W - 2.0 * SHOT_PAD) * shape).clamp(96.0, 250.0).round() + 8.0 + SHOT_FOOT + SHOT_PAD)
 }
-/// The pill, grown to show the screenshot: to be dragged away, drawn on, kept or deleted.
+/// The screenshot preview, ready to drag away, draw on, keep or delete.
 pub fn shot(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let Some(i) = shot_item(st) else { return };

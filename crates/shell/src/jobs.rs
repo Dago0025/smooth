@@ -24,6 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 pub enum Msg {
     Key(os::keys::Key),
     Track(Option<os::media::Track>),
+    Players(Vec<os::media::Player>),
     Levels([f32; os::audio::BANDS]),
     Sound(os::audio::Sound),
     Net(os::net::Net),
@@ -51,7 +52,9 @@ pub enum Msg {
     Files(String, Vec<os::files::Hit>),
     Weather(Option<Weather>),
     Towns(Vec<Town>),
-    Events(Vec<Event>),
+    Calendar(Fetched),
+    Google(crate::google::News),
+    Tasks(crate::tasks::News),
     Github(Vec<(Date, u8, u32)>),
     Limits(Vec<Plan>, Found),
     Release(crate::update::Answer),
@@ -305,33 +308,51 @@ pub fn weather(link: &Link, t: &Town) {
     thread("weather", move || link.send(Msg::Weather(os::web::get(&url).ok().and_then(|j| feeds::weather(&j)))));
 }
 pub fn towns(link: &Link, name: &str) {
-    let lang = if smooth_core::i18n::polish() { "pl" } else { "en" };
+    let lang = smooth_core::i18n::tongue().code();
     let url = format!("https://geocoding-api.open-meteo.com/v1/search?count=6&language={lang}&name={}", smooth_core::search::encode(name));
     let link = link.clone();
     thread("towns", move || link.send(Msg::Towns(os::web::get(&url).map(|j| feeds::towns(&j)).unwrap_or_default())));
 }
-/// Calendars from last year to next year; a calendar that cannot be fetched keeps its last copy.
+/// What has become of a calendar at an address.
+pub struct Fetched {
+    pub url: String,
+    pub name: Option<String>,
+    pub events: Vec<Event>,
+    /// Why it could not be fetched; then the events are from the last copy.
+    pub problem: Option<String>,
+}
+/// Nobody's calendar is larger, and half of one would look like all of it.
+const CALENDAR: usize = 48 << 20;
+
+/// Each calendar by itself, so that a slow one does not hold up the others.
 pub fn calendars(link: &Link, urls: Vec<String>) {
-    let link = link.clone();
-    thread("calendars", move || {
-        let today = Date::of(os::util::local_now());
-        let dir = data_dir().join("calendars");
-        let _ = std::fs::create_dir_all(&dir);
-        let mut all = vec![];
-        for u in &urls {
-            let copy = dir.join(format!("{:016x}.ics", hash(u)));
-            let text = match os::web::get(u) {
-                Ok(t) if t.contains("BEGIN:VCALENDAR") => {
-                    let _ = smooth_core::store::write_atomic(&copy, t.as_bytes());
-                    t
+    let dir = data_dir().join("calendars");
+    let _ = std::fs::create_dir_all(&dir);
+    for url in urls {
+        let (link, copy) = (link.clone(), dir.join(format!("{:016x}.ics", hash(&url))));
+        thread("calendar", move || {
+            let got = os::web::fetch(&url, CALENDAR, |_| {}).map_err(|e| e.message()).and_then(|b| {
+                let t = String::from_utf8_lossy(&b).into_owned();
+                if !t.contains("BEGIN:VCALENDAR") {
+                    Err(tr("There is no calendar at this address").to_string())
+                } else if b.len() > CALENDAR {
+                    Err(tr("This calendar is too large").to_string())
+                } else {
+                    Ok(t)
                 }
-                _ => std::fs::read_to_string(&copy).unwrap_or_default(),
+            });
+            let (text, problem) = match got {
+                Ok(t) => {
+                    let _ = smooth_core::store::write_atomic(&copy, t.as_bytes());
+                    (t, None)
+                }
+                Err(e) => (std::fs::read_to_string(&copy).unwrap_or_default(), Some(e)),
             };
-            all.extend(ics::events(&text, today.add(-60), today.add(370), &to_local));
-        }
-        all.sort_by_key(|e| e.start);
-        link.send(Msg::Events(all));
-    });
+            let today = Date::of(os::util::local_now());
+            let events = ics::events(&text, today.add(-60), today.add(370), &to_local);
+            link.send(Msg::Calendar(Fetched { url, name: ics::name(&text), events, problem }));
+        });
+    }
 }
 fn hash(s: &str) -> u64 {
     s.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3))

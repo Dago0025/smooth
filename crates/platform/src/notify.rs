@@ -1,7 +1,7 @@
 //! Notifications that other apps show.
 use crate::sqlite::Db;
 use crate::Post;
-use smooth_core::toast::{face, lines, link, Face};
+use smooth_core::toast::{chat, face, lines, link, Chat, Face};
 use std::collections::HashSet;
 use std::ffi::CStr;
 use std::path::Path;
@@ -23,6 +23,8 @@ pub struct Note {
     pub face: Option<Face>,
     /// Where a click leads, when the notification says so itself.
     pub link: Option<String>,
+    /// From one of the programs for talking to each other.
+    pub chat: Option<Chat>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -31,11 +33,12 @@ pub enum Event {
     /// Everything there is, and which of it is new.
     All(Vec<Note>, Vec<u32>),
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum Cmd {
     Look,
     Remove(u32),
-    Clear,
+    /// Several at once.
+    RemoveAll(Vec<u32>),
 }
 
 /// Read them from the list that Windows itself keeps. The official way to the words of a notification brings
@@ -51,9 +54,11 @@ fn read(ids: &[u32], known: &[Note]) -> Option<Vec<Note>> {
         let Some([xml, sender, at]) = db.rows(ONE, *id as i64)?.pop().and_then(|r| <[String; 3]>::try_from(r).ok()) else { continue };
         let mut lines = lines(&xml);
         let title = if lines.is_empty() { String::new() } else { lines.remove(0) };
+        let app = known.iter().find(|n| n.aumid == sender).map_or_else(|| crate::apps::sender_name(&sender), |n| n.app.clone());
         out.push(Note {
             id: *id,
-            app: known.iter().find(|n| n.aumid == sender).map_or_else(|| crate::apps::sender_name(&sender), |n| n.app.clone()),
+            chat: chat(&app, &sender, &xml),
+            app,
             aumid: sender,
             title,
             body: lines.join("\n"),
@@ -78,16 +83,9 @@ fn ask(n: &UserNotification) -> Result<Note> {
         }
     }
     let title = if lines.is_empty() { String::new() } else { lines.remove(0) };
-    Ok(Note {
-        id: n.Id()?,
-        app: info.as_ref().and_then(|i| i.DisplayInfo().ok()?.DisplayName().ok()).map(|s| s.to_string()).unwrap_or_default(),
-        aumid: info.and_then(|i| i.AppUserModelId().ok()).map(|s| s.to_string()).unwrap_or_default(),
-        title,
-        body: lines.join("\n"),
-        at: n.CreationTime()?.UniversalTime / 10_000_000 - 11_644_473_600,
-        face: None,
-        link: None,
-    })
+    let app = info.as_ref().and_then(|i| i.DisplayInfo().ok()?.DisplayName().ok()).map(|s| s.to_string()).unwrap_or_default();
+    let aumid = info.and_then(|i| i.AppUserModelId().ok()).map(|s| s.to_string()).unwrap_or_default();
+    Ok(Note { id: n.Id()?, chat: chat(&app, &aumid, ""), app, aumid, title, body: lines.join("\n"), at: n.CreationTime()?.UniversalTime / 10_000_000 - 11_644_473_600, face: None, link: None })
 }
 
 pub fn start(post: Post<Event>) -> Sender<Cmd> {
@@ -109,8 +107,10 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                 Ok(Cmd::Remove(id)) => {
                     let _ = l.RemoveNotification(id);
                 }
-                Ok(Cmd::Clear) => {
-                    let _ = l.ClearNotifications();
+                Ok(Cmd::RemoveAll(ids)) => {
+                    for id in ids {
+                        let _ = l.RemoveNotification(id);
+                    }
                 }
                 Ok(Cmd::Look) | Err(RecvTimeoutError::Timeout) => {}
                 Err(_) => break,

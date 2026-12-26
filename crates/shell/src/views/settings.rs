@@ -142,6 +142,14 @@ impl List<'_, '_, '_> {
                 [title, sub].iter().filter(|s| !s.is_empty()).map(|s| s.to_string()).collect::<Vec<_>>().join(", ");
         }
     }
+    /// The same with a colour in front.
+    fn dotted(&mut self, col: smooth_core::color::Color, title: &str, sub: &str, label: &str, act: Act) {
+        let y = self.a.y;
+        self.button(title, sub, label, act);
+        if !self.dry {
+            self.ui.p.circle(self.a.x + 8.0, (y + self.a.y) / 2.0, 3.5, col);
+        }
+    }
     fn field(&mut self, title: &str, sub: &str, f: Field, hint: &str) {
         let w = (self.a.w - 2.0 * ROW_PAD) * 0.36;
         if let Some(q) = self.row(title, sub, w) {
@@ -170,6 +178,7 @@ macro_rules! picks {
 pub fn island_name(i: Island) -> &'static str {
     match i {
         Island::Status => tr("Clock and status"),
+        Island::Tray => tr("Tray icons"),
         Island::Pill => tr("Pill"),
         Island::Apps => tr("Apps"),
         Island::Memory => tr("Memory"),
@@ -189,7 +198,7 @@ fn rows(l: &mut List, p: Page) {
     match p {
         Page::General => {
             l.section(tr("Basics"));
-            l.pick(tr("Language"), "", picks!(cfg.general.language, general.language; tr("Automatic") => Lang::Auto, "English" => Lang::En, "Polski" => Lang::Pl));
+            l.pick(tr("Language"), "", picks!(cfg.general.language, general.language; tr("Automatic") => Lang::Auto, "English" => Lang::En, "Polski" => Lang::Pl, "Italiano" => Lang::It));
             l.field(tr("What to call you"), "", Field::Name, st.user.split(' ').next().unwrap_or(""));
             l.pick(tr("Size"), "", picks!(cfg.general.size, general.size; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger));
             l.pick(tr("Clock"), "", picks!(cfg.general.clock, general.clock; tr("Automatic") => Clock::Auto, "24 h" => Clock::H24, "12 h" => Clock::H12));
@@ -226,6 +235,14 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Position"));
             l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
+            if cfg.bar.all_screens {
+                l.pick(
+                    tr("Open apps"),
+                    tr("On the bar of each screen"),
+                    picks!(cfg.bar.apps_on, bar.apps_on; tr("All") => AppsOn::Everywhere, tr("All on main") => AppsOn::MainAndOwn, tr("Only its own") => AppsOn::Own),
+                );
+            }
+            l.toggle(tr("Floating panels"), tr("Open panels without moving the icons on the bar"), cfg.bar.floating_panels, |c| c.bar.floating_panels ^= true);
             l.pick(
                 tr("Hide by itself"),
                 tr("Touch the edge of the screen to bring it back"),
@@ -238,11 +255,24 @@ fn rows(l: &mut List, p: Page) {
             }
             l.section(tr("Islands"));
             l.note(tr("Drag islands along the bar to arrange them."));
-            for i in Island::ALL.iter().copied().filter(|i| !i.fixed()) {
+            l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
+            for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
                 let on = cfg.bar.order.contains(&i);
                 l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
             }
+            if cfg.bar.order.contains(&Island::Disk) {
+                l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
+            }
             l.section(tr("Apps"));
+            l.toggle(tr("Middle-click to close an app"), tr("Closes all its windows instead of opening a new one"), cfg.bar.middle_click_closes, |c| c.bar.middle_click_closes ^= true);
+            if let Some(q) = l.row(tr("App icon size"), "", 250.0) {
+                let size = cfg.bar.icon_size;
+                let slider = rect(q.right() - 198.0, q.cy() - 14.0, 132.0, 28.0);
+                let range = Bar::ICON_SIZE_MAX - Bar::ICON_SIZE_MIN;
+                l.ui.slider(slider, (size - Bar::ICON_SIZE_MIN) / range, None, tr("App icon size"), Slide::IconSize);
+                let color = l.ui.c.text;
+                l.ui.right(&format!("{} px", size as u32), rect(q.right() - 58.0, q.y, 58.0, q.h), 12.5, 400, color);
+            }
             l.toggle(tr("Magnify icons"), "", cfg.bar.magnify, |c| c.bar.magnify ^= true);
             l.toggle(tr("Show names while pointing"), "", cfg.bar.labels, |c| c.bar.labels ^= true);
             for id in &cfg.bar.hidden_apps {
@@ -257,6 +287,7 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);
             l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);
             l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
+            l.toggle(tr("Chats apart"), "WhatsApp, Telegram, Google Chat, Google Meet", cfg.home.chats, |c| c.home.chats ^= true);
             l.toggle(tr("Calendar"), "", cfg.home.calendar, |c| c.home.calendar ^= true);
             l.section(tr("Focus"));
             l.pick(tr("Length"), "", picks!(cfg.home.focus_minutes, home.focus_minutes; "15" => 15, "25" => 25, "45" => 45, "60" => 60, "90" => 90));
@@ -398,11 +429,20 @@ fn rows(l: &mut List, p: Page) {
                 }
             }
             l.pick(tr("Units"), "", picks!(cfg.weather.units, weather.units; "°C" => Units::Celsius, "°F" => Units::Fahrenheit));
-            l.section(tr("Calendars"));
+            google(l);
+            tasks(l);
+            l.section(tr("Other calendars"));
             for (i, u) in cfg.feeds.calendars.iter().enumerate() {
-                l.button(
-                    &short_url(u),
-                    tr("Refreshes every half hour"),
+                let f = st.feeds.get(u);
+                let about = match f {
+                    None => tr("Loading…").to_string(),
+                    Some(Feed { problem: Some(e), .. }) => format!("{}: {e}", tr("Cannot be read")),
+                    Some(f) => plural(f.events.len() as u64, "event", "events", ["wydarzenie", "wydarzenia", "wydarzeń"]),
+                };
+                l.dotted(
+                    smooth_core::ics::color(i),
+                    f.and_then(|f| f.name.as_deref()).unwrap_or(&short_url(u)),
+                    &about,
                     tr("Remove"),
                     Act::Set(Rc::new(move |c| {
                         if i < c.feeds.calendars.len() {
@@ -412,6 +452,7 @@ fn rows(l: &mut List, p: Page) {
                 );
             }
             l.field(tr("Add a calendar"), tr("Private .ics address from Google, Outlook or Apple"), Field::Calendar, "https://…");
+            l.note(tr("Paste one address after the other, or several at once with spaces between them, and press Enter. These calendars can only be read: what you add in Smooth stays on this PC."));
             l.section(tr("Accounts"));
             l.field("GitHub", tr("Shows public contributions of this user"), Field::Github, tr("User name"));
         }
@@ -420,7 +461,7 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("There is no account and no tracking. Notes, codes, clipboard and screen time live in one folder on this PC and are never sent anywhere."));
             l.toggle(tr("Remember what I copy"), tr("Passwords from password managers are always skipped"), cfg.feeds.clipboard, |c| c.feeds.clipboard ^= true);
             l.section(tr("What goes online"));
-            l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
+            l.note(tr("GitHub is asked for new versions, unless you switch that off. The rest only if you switch it on: weather (Open-Meteo), Google Calendar with the accounts you connect, calendars at the addresses you add, public contributions from GitHub. Web searches open in your browser."));
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::About => {
@@ -443,29 +484,117 @@ fn rows(l: &mut List, p: Page) {
     }
 }
 
+/// The tasks Google Calendar shows, by way of a script of the user's own.
+fn tasks(l: &mut List) {
+    let now = &l.ui.st.tasks_of_google;
+    l.section(tr("Tasks of Google Calendar"));
+    if now.linked {
+        let open = now.list.iter().filter(|t| !t.done).count() as u64;
+        let about = match &now.problem {
+            Some(e) => format!("{}: {e}", tr("Cannot be read")),
+            None if !now.known => tr("Loading…").into(),
+            None => plural(open, "open task", "open tasks", ["otwarte zadanie", "otwarte zadania", "otwartych zadań"]),
+        };
+        return l.button(tr("Connected"), &about, tr("Remove"), Act::TasksForget);
+    }
+    l.note(tr("A small script in your account hands them over: 1. copy it, open Apps Script and paste it in place of what is there; 2. next to Services press + and add “Tasks API”; 3. Deploy, New deployment, type Web app, execute as Me, access Anyone; 4. put the address it gives you here. Whoever has that address can read, tick off and add your tasks, so keep it to yourself."));
+    l.button(tr("The script"), tr("You can read what it does"), tr("Copy"), Act::TasksScript);
+    l.button("Google Apps Script", tr("Opens a new project in the browser"), tr("Open"), Act::Url(smooth_core::google_tasks::CREATE.into()));
+    l.field(tr("Address of the script"), tr("Kept encrypted on this PC"), Field::TasksScript, "https://script.google.com/…/exec");
+}
+
+/// Signing in to Google, what is shown, and where new events go.
+fn google(l: &mut List) {
+    let st = l.ui.st;
+    let now = &st.google;
+    l.section("Google Calendar");
+    if !now.ready {
+        l.note(tr("To connect, Google wants a key of your own, made once: 1. in Google Cloud switch on the Google Calendar API; 2. under Clients create one of the kind “Desktop app”; 3. download its JSON file and put its path here, or the text in it. If the audience is External, publish the app, or Google asks again every week."));
+        l.button("Google Cloud", tr("Where the key is made"), tr("Open"), Act::Url(smooth_core::google::CONSOLE.into()));
+        return l.field(tr("Key"), tr("Path of the JSON file; it is kept encrypted"), Field::GoogleClient, "client_secret_….json");
+    }
+    for (email, broken) in &now.accounts {
+        if *broken {
+            l.button(email, tr("Google no longer lets us in"), tr("Sign in again"), Act::GoogleSignIn);
+        }
+        l.button(
+            if *broken { tr("Sign out") } else { email },
+            if *broken { email } else { tr("Refreshes every ten minutes and when you open the panel") },
+            tr("Remove"),
+            Act::GoogleSignOut(email.clone()),
+        );
+    }
+    if now.waiting {
+        l.button(tr("Waiting for the browser…"), tr("Say there which account it should be"), tr("Cancel"), Act::GoogleStop);
+    } else {
+        l.button(
+            if now.accounts.is_empty() { tr("Your account") } else { tr("Another account") },
+            tr("Opens the browser; the password stays with Google"),
+            tr("Sign in with Google"),
+            Act::GoogleSignIn,
+        );
+    }
+    if now.accounts.is_empty() {
+        return l.button(tr("Key"), tr("Kept encrypted on this PC"), tr("Remove"), Act::GoogleForget);
+    }
+    if !now.calendars.is_empty() {
+        l.section(tr("Shown calendars"));
+    }
+    let several = now.accounts.len() > 1;
+    for k in &now.calendars {
+        let on = st.cfg.feeds.google.get(&k.id).copied().unwrap_or(k.selected || k.primary);
+        let id = k.id.clone();
+        l.switch(
+            &k.name,
+            if several { &k.account } else { "" },
+            on,
+            Act::Set(Rc::new(move |c| {
+                c.feeds.google.insert(id.clone(), !on);
+            })),
+        );
+    }
+    l.section(tr("New events go to"));
+    let here = st.target().is_none();
+    l.switch(tr("This PC only"), "", here, Act::Set(Rc::new(|c| c.feeds.new_events.clear())));
+    for k in now.calendars.iter().filter(|k| k.writable) {
+        let id = k.id.clone();
+        l.switch(&k.name, if several { &k.account } else { "" }, st.cfg.feeds.new_events == k.id, Act::Set(Rc::new(move |c| c.feeds.new_events = id.clone())));
+    }
+}
+
 /// Limits from anywhere, in the format of `usage::own`.
 const EXAMPLE: &str = r#"{"name": "Budget", "windows": [{"label": "Tokens", "used": 40, "of": 200, "resets_at": "2027-02-01", "minutes": 43200}]}"#;
 
 fn accent(l: &mut List) {
     let st = l.ui.st;
     let cur = st.cfg.look.accent.clone();
-    let Some(q) = l.row(tr("Accent"), tr("Automatic follows the wallpaper"), 290.0) else { return };
+    let Some(q) = l.row(tr("Accent"), tr("Automatic follows the wallpaper"), 321.0) else { return };
     let c = l.ui.c;
-    let choices = ["", "#7aa2f7", "#a78bfa", "#f472b6", "#fb7185", "#fb923c", "#facc15", "#4ade80", "#2dd4bf"];
+    let choices = ["", "windows", "#7aa2f7", "#a78bfa", "#f472b6", "#fb7185", "#fb923c", "#facc15", "#4ade80", "#2dd4bf"];
     let mut x = q.right();
     for hex in choices.iter().rev() {
         let r = rect(x - 28.0, q.cy() - 13.0, 26.0, 26.0);
         x -= 31.0;
-        let col = smooth_core::color::Color::parse(hex).unwrap_or(st.accent);
+        let letter = match *hex {
+            "" => "A",
+            "windows" => "W",
+            _ => "",
+        };
+        let own = st.look.accent.filter(|_| *hex == "windows").map(|c| smooth_core::color::readable(smooth_core::color::rgb(c)));
+        let col = own.or(smooth_core::color::Color::parse(hex)).unwrap_or(st.accent);
         l.ui.p.circle(r.cx(), r.cy(), 10.0, col);
-        if hex.is_empty() {
-            l.ui.center("A", r, 11.0, 600, smooth_core::color::rgb(0x101014));
+        if !letter.is_empty() {
+            l.ui.center(letter, r, 11.0, 600, smooth_core::color::rgb(0x101014));
         }
         if *hex == cur {
             l.ui.p.ring(r.cx(), r.cy(), 12.6, 1.8, 1.0, c.text, c.text);
         }
         let v = hex.to_string();
-        let name = if hex.is_empty() { tr("Automatic") } else { hex };
+        let name = match *hex {
+            "" => tr("Automatic"),
+            "windows" => tr("As in Windows"),
+            _ => hex,
+        };
         l.ui.spot(r, name, 13.0, Act::Set(Rc::new(move |c| c.look.accent = v.clone()))).role = Role::Radio(*hex == cur);
     }
 }

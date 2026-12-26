@@ -13,7 +13,7 @@ use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
 use smooth_core::config::{Agents, Config, Edge, Glass, Hide, Island, Lang, MotionSpeed, MotionStyle, Seat, Theme};
 use smooth_core::edit::TextBox;
-use smooth_core::i18n::tr;
+use smooth_core::i18n::{tr, Tongue};
 use smooth_core::release::{Memory, News, Version};
 use smooth_core::stash::StashKind;
 use smooth_core::store::{self, KeptTimer};
@@ -68,6 +68,8 @@ pub enum Tick {
     Rescan,
     Weather,
     Calendars,
+    Google,
+    Tasks,
     Github,
     Limits,
     Agents,
@@ -156,6 +158,11 @@ pub struct App {
     pub dirty: u32,
     timers: Vec<(Tick, Instant)>,
     pub unsaved: Unsaved,
+    /// Events of the accounts of Google.
+    google_events: Vec<smooth_core::ics::Event>,
+    calendars_at: Option<Instant>,
+    google_at: Option<Instant>,
+    tasks_at: Option<Instant>,
     lister: wins::Lister,
     walls: HashMap<isize, Rc<Bitmap>>,
     /// How full each limit was at the last look: account, limit, length.
@@ -247,7 +254,7 @@ impl App {
         st.autostart = crate::install::autostart();
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
-            media: media::start(link.post(Msg::Track)),
+            media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
             net: net::start(link.post(Msg::Net)),
             notes: notify::start(link.post(Msg::Notes)),
             light: power::brightness(link.post(Msg::Screens)),
@@ -269,6 +276,10 @@ impl App {
             dirty: topic::ALL,
             timers: vec![],
             unsaved: Unsaved::default(),
+            google_events: vec![],
+            calendars_at: None,
+            google_at: None,
+            tasks_at: None,
             lister: wins::Lister::default(),
             walls: HashMap::new(),
             used_up: HashMap::new(),
@@ -324,9 +335,10 @@ impl App {
         a.wallpaper();
         a.power();
         let now = Instant::now();
-        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
+        for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Google, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
+        crate::tasks::start(&a.link);
         a.arrived();
         if !a.st.cfg.general.welcomed && !run.hands_off {
             a.open(What::Welcome(0), None, None);
@@ -513,6 +525,13 @@ impl App {
         match t {
             Tick::Minute => {
                 self.st.now = util::local_now();
+                self.st.whole_day = false;
+                if self.tasks_at.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+                    self.later(Tick::Tasks, 0);
+                }
+                if !self.st.cfg.feeds.calendars.is_empty() && self.calendars_at.is_none_or(|t| t.elapsed() > Duration::from_secs(180)) {
+                    self.later(Tick::Calendars, 0);
+                }
                 self.dirty |= topic::CLOCK | topic::AGENDA;
                 self.power();
                 self.screen_time();
@@ -615,10 +634,38 @@ impl App {
             Tick::Calendars => {
                 let urls = self.st.cfg.feeds.calendars.clone();
                 if !urls.is_empty() {
+                    self.calendars_at = Some(Instant::now());
                     jobs::calendars(&self.link, urls);
-                    self.after(Tick::Calendars, 30 * 60_000);
+                    self.after(Tick::Calendars, 15 * 60_000);
                 }
             }
+            Tick::Google => {
+                self.google_at = Some(Instant::now());
+                crate::google::fetch(&self.link, self.st.cfg.feeds.google.clone());
+                if !self.st.google.accounts.is_empty() {
+                    self.after(Tick::Google, 10 * 60_000);
+                }
+            }
+            Tick::Tasks if self.st.tasks_of_google.linked => {
+                self.tasks_at = Some(Instant::now());
+                let today = self.st.today();
+                // What was written down here goes there first.
+                let mut mine: Vec<_> = self.st.todos.iter_mut().filter(|t| !t.done).collect();
+                for t in mine.iter_mut().filter(|t| t.key.is_empty()) {
+                    t.key = util::random().map_or(String::new(), |b| smooth_core::google::base64(&b[..12]));
+                }
+                let mine: Vec<_> = mine.into_iter().map(|t| t.clone()).collect();
+                if mine.is_empty() {
+                    crate::tasks::look(&self.link);
+                } else {
+                    // The names they go by must outlive a restart.
+                    self.unsaved.todos = true;
+                    self.save();
+                    crate::tasks::add(&self.link, mine, today);
+                }
+                self.after(Tick::Tasks, 10 * 60_000);
+            }
+            Tick::Tasks => {}
             Tick::Github => {
                 if !self.st.cfg.feeds.github.is_empty() {
                     jobs::github(&self.link, &self.st.cfg.feeds.github);
@@ -708,7 +755,7 @@ impl App {
             Ev::Resumed => {
                 self.after(Tick::Display, 800);
                 self.after(Tick::Minute, 0);
-                for t in [Tick::Weather, Tick::Calendars, Tick::Github] {
+                for t in [Tick::Weather, Tick::Calendars, Tick::Google, Tick::Tasks, Tick::Github] {
                     self.later(t, 8000);
                 }
                 let _ = self.to.net.send(net::Cmd::Refresh);
@@ -842,6 +889,10 @@ impl App {
         let st = &mut self.st;
         match m {
             Msg::Key(k) => self.key(k),
+            Msg::Players(players) => {
+                st.players = players;
+                self.dirty |= topic::PLAYERS;
+            }
             Msg::Track(t) => {
                 let new = t.as_ref().and_then(|t| t.cover.clone());
                 match new {
@@ -958,6 +1009,7 @@ impl App {
                         c.bar.pins = bar.or(c.bar.pins.take());
                     });
                 }
+                self.set(|c| c.bar.start_folders.iter_mut().for_each(|f| f.apps.retain(|a| *a != id)));
                 self.windows();
                 self.refresh_search();
                 self.dirty |= topic::APPS | topic::SEARCH | topic::ICONS;
@@ -999,10 +1051,22 @@ impl App {
                 st.towns = v;
                 self.dirty |= topic::VIEW;
             }
-            Msg::Events(v) => {
-                st.events = v;
-                self.dirty |= topic::AGENDA;
+            Msg::Calendar(f) => {
+                // It may have been removed meanwhile.
+                if !st.cfg.feeds.calendars.contains(&f.url) {
+                    return;
+                }
+                let old = st.feeds.entry(f.url).or_default();
+                let failed = if f.problem.is_some() { old.failed + 1 } else { 0 };
+                *old = Feed { name: f.name, events: f.events, problem: f.problem, failed };
+                if (1..=5).contains(&failed) {
+                    self.after(Tick::Calendars, 60_000 * failed as u64);
+                }
+                self.dirty |= topic::VIEW;
+                self.all_events();
             }
+            Msg::Google(n) => self.google(n),
+            Msg::Tasks(n) => self.tasks(n),
             Msg::Github(v) => {
                 st.github = v;
                 self.dirty |= topic::GITHUB;
@@ -1067,17 +1131,22 @@ impl App {
     /// Everything about how it looks: language, colours, motion.
     pub fn look(&mut self) {
         let (cfg, sys) = (&self.st.cfg, self.st.look);
-        smooth_core::i18n::set_polish(match cfg.general.language {
-            Lang::Auto => sys.polish,
-            Lang::En => false,
-            Lang::Pl => true,
+        smooth_core::i18n::speak(match cfg.general.language {
+            Lang::Auto => sys.tongue,
+            Lang::En => Tongue::English,
+            Lang::Pl => Tongue::Polish,
+            Lang::It => Tongue::Italian,
         });
         let dark = match cfg.look.theme {
             Theme::Dark => true,
             Theme::Light => false,
             Theme::Auto => sys.dark,
         };
-        let accent = Color::parse(&cfg.look.accent).unwrap_or(self.st.accent);
+        let accent = match cfg.look.accent.as_str() {
+            "windows" => sys.accent.map(|c| smooth_core::color::readable(smooth_core::color::rgb(c))),
+            c => Color::parse(c),
+        };
+        let accent = accent.unwrap_or(self.st.accent);
         self.motion = Motion {
             style: if cfg.look.style == MotionStyle::Calm { Style::Calm } else { Style::Springy },
             speed: match cfg.look.speed {
@@ -1128,6 +1197,7 @@ impl App {
             crate::drop::accept(s.input);
         }
         self.st.monitor = self.screens.first().map_or(0, |s| s.m.id);
+        self.st.main = self.st.monitor;
         let px = if self.screens.iter().any(|s| s.scale > 1.55) { 96 } else { 64 };
         if crate::icons::SIZE.swap(px, Relaxed) != px {
             self.st.icons.borrow_mut().retain(|k, _| k.starts_with("tray:"));
@@ -1244,7 +1314,102 @@ impl App {
         let mend = |v: &[String]| smooth_core::tasks::mend(v, &st.shortcuts, &apps);
         let (bar, start) = (st.cfg.bar.pins.as_deref().map(mend), st.cfg.bar.start_pins.as_deref().map(mend));
         st.taskbar_pins = mend(&st.taskbar_pins);
-        self.set(|c| (c.bar.pins, c.bar.start_pins) = (bar, start));
+        let folders: Vec<_> = st.cfg.bar.start_folders.iter().map(|f| smooth_core::config::Folder { name: f.name.clone(), apps: mend(&f.apps) }).collect();
+        self.set(|c| (c.bar.pins, c.bar.start_pins, c.bar.start_folders) = (bar, start, folders));
+    }
+
+    fn all_events(&mut self) {
+        let st = &self.st;
+        let mut v = self.google_events.clone();
+        for (i, url) in st.cfg.feeds.calendars.iter().enumerate() {
+            let google = url.starts_with("https://calendar.google.com/");
+            v.extend(st.feeds.get(url).into_iter().flat_map(|f| &f.events).map(|e| smooth_core::ics::Event {
+                color: Some(smooth_core::ics::color(i)),
+                // The file does not say where the event itself can be seen.
+                link: if google { smooth_core::ics::google_day(smooth_core::date::Date::of(e.start), false) } else { String::new() },
+                ..e.clone()
+            }));
+        }
+        v.sort_by_key(|e| e.start);
+        self.st.events = v;
+        self.dirty |= topic::AGENDA;
+    }
+    fn tasks(&mut self, n: crate::tasks::News) {
+        use crate::tasks::News;
+        let now = &mut self.st.tasks_of_google;
+        self.dirty |= topic::LISTS | topic::AGENDA | topic::VIEW;
+        match n {
+            News::Known(linked, old) => {
+                (now.linked, now.known, now.list) = (linked, old.is_some(), old.unwrap_or_default());
+                if linked {
+                    self.after(Tick::Tasks, 0);
+                }
+            }
+            // Given up while the answer was on its way.
+            _ if !now.linked => {}
+            News::Now(list, arrived) => {
+                (now.list, now.known, now.problem) = (list, true, None);
+                if !arrived.is_empty() {
+                    self.st.todos.retain(|t| !arrived.contains(&t.key));
+                    self.unsaved.todos = true;
+                    self.after(Tick::Save, 0);
+                }
+            }
+            News::Failed(e, waiting) => {
+                now.problem = Some(e.clone());
+                if waiting {
+                    self.say(tr("That did not work"), &e);
+                }
+                // Also shows again what could not be ticked off.
+                self.later(Tick::Tasks, 120_000);
+            }
+        }
+    }
+    fn google(&mut self, n: crate::google::News) {
+        use crate::google::News;
+        self.dirty |= topic::AGENDA | topic::VIEW;
+        match n {
+            News::Accounts(ready, accounts) => {
+                let left = |c: &smooth_core::google::Calendar| accounts.iter().any(|a| a.0 == c.account);
+                if !self.st.google.calendars.iter().all(left) {
+                    // Somebody has signed out: nothing of theirs stays until the next look.
+                    self.st.google.calendars.retain(left);
+                    self.google_events.clear();
+                    self.all_events();
+                    self.later(Tick::Google, 0);
+                }
+                if !accounts.is_empty() {
+                    self.after(Tick::Google, 10 * 60_000);
+                }
+                (self.st.google.ready, self.st.google.accounts) = (ready, accounts);
+            }
+            News::Calendars(calendars, events) => {
+                self.st.google.calendars = calendars;
+                self.google_events = events;
+                self.all_events();
+            }
+            News::SignedIn(email) => {
+                self.st.google.waiting = false;
+                self.say("Google Calendar", &tr("Connected: {}").replace("{}", &email));
+                if self.st.google.accounts.is_empty() && self.st.cfg.feeds.new_events.is_empty() {
+                    self.set(|c| c.feeds.new_events = email);
+                }
+                self.later(Tick::Google, 0);
+            }
+            News::NotSignedIn(why) => {
+                self.st.google.waiting = false;
+                if let Some(e) = why {
+                    self.say(tr("Could not connect"), &e);
+                }
+            }
+            News::Added => self.later(Tick::Google, 0),
+            News::NotAdded(e, why) => {
+                self.say(tr("Google did not take it, so it is kept on this PC"), &why);
+                self.st.own.push(e);
+                self.unsaved.own = true;
+                self.after(Tick::Save, 500);
+            }
+        }
     }
 
     /// Read the list of windows and match them with apps.
@@ -1358,7 +1523,7 @@ impl App {
             let panel = self.shown.panel.as_ref().filter(|p| p.monitor == id).map(|p| in_the_middle(&p.what));
             let cargo = self.shown.cargo.as_ref().is_some_and(|c| s.concerns(c)) || self.taking.as_ref().is_some_and(|t| s.touches(t.size, t.at));
             let menu = self.shown.menu.as_ref().is_some_and(|p| p.monitor == id);
-            // The card of a screenshot is the pill still, and the rest of the bar stays away.
+            // A screenshot preview can float above the pill while the other islands stay hidden.
             let shot = panel.is_some() && self.panel() == Some(&What::Shot);
             // Nor does the pill, while it is pointed at.
             let pointed = s.side == Side::Pill && matches!(self.hover, Some((w, Slot::Bar(Island::Pill), _)) if w == s.input);
@@ -1509,12 +1674,14 @@ impl App {
     }
     /// Have ready what a panel is going to show.
     fn prepare(&mut self, w: &What) {
+        self.st.mixer = false;
         let watch = matches!(w, What::Quick(Quick::Sound));
         let _ = self.to.audio.send(audio::Cmd::Watch(watch));
         match w {
             What::Start => {
                 self.st.drafts.insert(Field::Search, TextBox::default());
                 (self.st.results, self.st.selected) = (vec![], 0);
+                (self.st.folder, self.st.arrange) = (None, false);
                 self.set_field(Some(Field::Search));
                 self.refresh_apps();
                 if self.st.cfg.search.recent {
@@ -1525,6 +1692,10 @@ impl App {
             What::Home => {
                 self.st.day = self.st.today();
                 self.st.now = util::local_now();
+                // Something may have been added on the phone a moment ago.
+                if !self.st.google.accounts.is_empty() && self.google_at.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+                    self.later(Tick::Google, 0);
+                }
             }
             What::Quick(q) => {
                 self.st.mode = power::mode();
@@ -1598,6 +1769,7 @@ impl App {
         }
     }
     pub fn open_menu(&mut self, what: What, monitor: isize, x: f32, y: f32) {
+        self.clear_tray_menu();
         self.shown.tip = None;
         self.cancel(Tick::Tip);
         self.focus = None;
@@ -1614,7 +1786,7 @@ impl App {
     }
     /// Whether this is already open, in any of its variants.
     pub fn is_open(&self, w: &What, monitor: isize) -> bool {
-        self.shown.panel.as_ref().is_some_and(|p| p.monitor == monitor && (p.what == *w || matches!((&p.what, w), (What::Quick(_), What::Quick(_)))))
+        self.shown.panel.as_ref().is_some_and(|p| p.monitor == monitor && (p.what == *w || matches!((&p.what, w), (What::Quick(a), What::Quick(b)) if (*a == Quick::Power) == (*b == Quick::Power))))
     }
 
     // Things that happen to the user.
@@ -1670,25 +1842,32 @@ impl App {
     }
     /// A message of our own.
     pub fn say(&mut self, title: &str, body: &str) {
-        let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, link: None };
+        let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, link: None, chat: None };
         self.st.toast = Some(Toast { note: n, until: Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64), to: To::Sender });
         crate::uia::announce(self, &format!("{title} {body}"));
         self.dirty |= topic::NOTES;
     }
-    /// A tray app can only take focus for its menu if the foreground app grants it.
+    /// Whether the tray icons are shown in a panel, which has the keyboard. On the bar they leave it where it is.
+    fn tray_in_panel(&self) -> bool {
+        self.panel() == Some(&What::Quick(Quick::Main))
+    }
+    /// A tray app can only take focus for its menu if the foreground app grants it. Until the menu is gone the bar stays
+    /// below it.
     pub fn begin_tray_menu(&mut self, input: isize, window: isize, pid: u32) {
         if pid == 0 || self.run.hands_off {
             return;
         }
-        if wins::foreground() != input {
+        let panel = self.tray_in_panel();
+        if panel && wins::foreground() != input {
             win::focus(input);
         }
         self.tray_menu = Some(TrayMenu { window, pid, input, focus: MenuFocus::Waiting });
-        self.after(Tick::TrayMenu, 500);
+        // On the bar nothing waits to be closed, so a slow program may take its time.
+        self.later(Tick::TrayMenu, if panel { 500 } else { 3000 });
     }
 
     pub fn resume_tray_input(&mut self, input: isize) {
-        if !self.run.hands_off && self.tray_menu.as_ref().is_some_and(|menu| menu.input == input) && wins::foreground() != input {
+        if !self.run.hands_off && self.tray_in_panel() && self.tray_menu.as_ref().is_some_and(|menu| menu.input == input) && wins::foreground() != input {
             win::focus(input);
         }
     }
@@ -1720,7 +1899,9 @@ impl App {
             tray_menu::Action::Restore => {
                 let input = menu.input;
                 self.clear_tray_menu();
-                win::focus(input);
+                if self.tray_in_panel() {
+                    win::focus(input);
+                }
             }
         }
     }
@@ -1743,7 +1924,7 @@ impl App {
                 let id = self.st.apps.iter().find(|a| a.target.eq_ignore_ascii_case(&exe)).map_or(exe, |a| a.id.clone());
                 if !self.st.cfg.alerts.muted.contains(&id) {
                     let app = self.st.app_name(&id);
-                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, link: None });
+                    self.toast(notify::Note { id: 0, app, aumid: id, title, body, at: util::now(), face: None, link: None, chat: None });
                 }
             }
         }
@@ -1936,8 +2117,12 @@ impl App {
             self.later(Tick::Weather, 0);
         }
         if was.feeds.calendars != now.feeds.calendars {
-            self.st.events.clear();
+            self.st.feeds.retain(|u, _| now.feeds.calendars.contains(u));
+            self.all_events();
             self.later(Tick::Calendars, 0);
+        }
+        if was.feeds.google != now.feeds.google {
+            self.later(Tick::Google, 300);
         }
         if was.alerts.agents != now.alerts.agents {
             self.after(Tick::Agents, 0);
@@ -1958,7 +2143,7 @@ impl App {
         if was.bar.pins != now.bar.pins || was.bar.start_pins != now.bar.start_pins {
             crate::search::pins_changed(&mut self.st);
         }
-        if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify {
+        if was.bar.icons != now.bar.icons || was.bar.magnify != now.bar.magnify || was.bar.icon_size != now.bar.icon_size {
             self.after(Tick::Restyle, 0);
         }
         self.dirty = topic::ALL;

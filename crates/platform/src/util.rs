@@ -1,4 +1,5 @@
 //! Small helpers shared by the other modules.
+use smooth_core::i18n::Tongue;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 use windows::core::*;
@@ -58,6 +59,17 @@ pub fn to_local(utc: i64) -> i64 {
             return utc;
         }
         ((out.dwHighDateTime as u64) << 32 | out.dwLowDateTime as u64) as i64 / 10_000_000 - EPOCH
+    }
+}
+/// The moment when the clock here shows this. In the hour that comes twice the first is meant.
+pub fn to_utc(local: i64) -> i64 {
+    let away = |utc| to_local(utc) - utc;
+    let (a, b) = (away(local - 86400), away(local + 86400));
+    let first = local - a.max(b);
+    if to_local(first) == local {
+        first
+    } else {
+        local - a.min(b)
     }
 }
 pub fn local_now() -> i64 {
@@ -142,7 +154,10 @@ pub struct SystemLook {
     pub transparency: bool,
     pub animations: bool,
     pub h24: bool,
-    pub polish: bool,
+    /// The language Windows speaks.
+    pub tongue: Tongue,
+    /// The accent colour of Windows as `0xrrggbb`. Programs with moving wallpapers can keep it in step with the picture.
+    pub accent: Option<u32>,
 }
 pub fn system_look() -> SystemLook {
     const P: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
@@ -157,7 +172,13 @@ pub fn system_look() -> SystemLook {
             transparency: reg_u32(HKEY_CURRENT_USER, P, "EnableTransparency") != Some(0),
             animations: anim.as_bool(),
             h24,
-            polish: windows::Win32::Globalization::GetUserDefaultUILanguage() & 0x3ff == 0x15 || text(&lang).starts_with("pl"),
+            tongue: match windows::Win32::Globalization::GetUserDefaultUILanguage() & 0x3ff {
+                0x15 => Tongue::Polish,
+                0x10 => Tongue::Italian,
+                _ => Tongue::of(&text(&lang)),
+            },
+            // Kept as 0xaabbggrr.
+            accent: reg_u32(HKEY_CURRENT_USER, r"Software\Microsoft\Windows\DWM", "AccentColor").map(|c| c.swap_bytes() >> 8),
         }
     }
 }
@@ -266,12 +287,34 @@ pub fn process_path(pid: u32) -> Option<String> {
         Some(String::from_utf16_lossy(&b[..n as usize]))
     }
 }
-/// SHA-256 in small hexadecimal letters; empty if Windows cannot say.
-pub fn sha256(b: &[u8]) -> String {
+/// SHA-256, if Windows can say.
+pub fn digest(b: &[u8]) -> Option<[u8; 32]> {
     use windows::Win32::Security::Cryptography::*;
     let mut sum = [0u8; 32];
-    let ok = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, b, &mut sum) }.is_ok();
-    sum.iter().filter(|_| ok).map(|b| format!("{b:02x}")).collect()
+    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, b, &mut sum) }.is_ok().then_some(sum)
+}
+/// SHA-256 in small hexadecimal letters; empty if Windows cannot say.
+pub fn sha256(b: &[u8]) -> String {
+    digest(b).iter().flatten().map(|b| format!("{b:02x}")).collect()
+}
+/// Bytes nobody can guess.
+pub fn random() -> Option<[u8; 32]> {
+    use windows::Win32::Security::Cryptography::*;
+    let mut b = [0u8; 32];
+    unsafe { BCryptGenRandom(None, &mut b, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.is_ok().then_some(b)
+}
+/// Encrypt something so that only this user of this computer can read it, or read it again.
+pub fn seal(b: &[u8], open: bool) -> Option<Vec<u8>> {
+    use windows::Win32::Security::Cryptography::*;
+    let from = CRYPT_INTEGER_BLOB { cbData: b.len() as u32, pbData: b.as_ptr() as _ };
+    let mut to = CRYPT_INTEGER_BLOB::default();
+    unsafe {
+        if open { CryptUnprotectData(&from, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut to) } else { CryptProtectData(&from, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut to) }
+            .ok()?;
+        let v = std::slice::from_raw_parts(to.pbData, to.cbData as usize).to_vec();
+        LocalFree(Some(HLOCAL(to.pbData as _)));
+        Some(v)
+    }
 }
 pub fn file_stem(path: &str) -> String {
     std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
@@ -358,6 +401,14 @@ pub fn give_back() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn secrets_come_back() {
+        let s = super::seal("ż secret".as_bytes(), false).unwrap();
+        assert!(!s.windows(6).any(|w| w == b"secret"));
+        assert_eq!(super::seal(&s, true).unwrap(), "ż secret".as_bytes());
+        assert!(super::seal(b"not sealed", true).is_none());
+        assert_ne!(super::random(), super::random());
+    }
     #[test]
     fn sums() {
         assert_eq!(super::sha256(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");

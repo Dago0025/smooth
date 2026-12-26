@@ -3,6 +3,7 @@ mod acts;
 mod app;
 mod clips;
 mod drop;
+mod google;
 mod guard;
 mod icons;
 mod input;
@@ -16,6 +17,7 @@ mod search;
 mod state;
 mod surface;
 mod take;
+mod tasks;
 mod ui;
 mod uia;
 mod update;
@@ -54,7 +56,7 @@ fn main() {
         }
     };
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
-    smooth_core::i18n::set_polish(util::system_look().polish);
+    smooth_core::i18n::speak(util::system_look().tongue);
     match first {
         "" | "--try" => run(first == "--try"),
         "--render" => {

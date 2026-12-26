@@ -5,6 +5,7 @@ use crate::overlay::{grows_from, Slot};
 use crate::state::*;
 use crate::surface::{Poke, STEP};
 use crate::views::topic;
+use smooth_core::config::Folder;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
@@ -34,7 +35,7 @@ impl App {
             Act::None | Act::Slide(_) => {}
             Act::Open(What::Menu(m)) => {
                 // A menu of the bar has nothing to do with the panel that is open next to it.
-                if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| grows_from(p) != Some(i))) {
+                if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| grows_from(&self.st, p) != Some(i))) {
                     self.close(false);
                 }
                 self.open_menu(What::Menu(m), at.monitor, at.x, at.y)
@@ -55,7 +56,7 @@ impl App {
             }
             Act::Close => self.close(true),
 
-            Act::App(id) => self.app(&id),
+            Act::App(id) => self.app(&id, at.monitor),
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),
             Act::Launch(id) => self.launch(id, false),
             Act::Admin(id) => self.launch(id, true),
@@ -80,6 +81,58 @@ impl App {
                 }
                 self.set(|c| c.bar.start_pins = Some(v));
             }
+            Act::Folder(i) => {
+                // What was typed belongs to the folder that is open now.
+                self.set_field(Some(Field::Search));
+                self.st.drafts.insert(Field::Search, TextBox::default());
+                self.edited(Field::Search);
+                (self.st.folder, self.st.arrange) = (i, false);
+                self.dirty |= topic::VIEW;
+            }
+            Act::FolderNew(app) => {
+                let i = self.st.cfg.bar.start_folders.len();
+                let pinned = crate::views::start::pinned(&self.st);
+                self.set(|c| {
+                    c.bar.start_folders.push(Folder { name: tr("New folder").into(), apps: vec![] });
+                    if let Some(a) = app {
+                        c.bar.put_in_folder(i, &a, pinned);
+                    }
+                });
+                self.act(Act::FolderArrange(i, true), at);
+            }
+            Act::FolderPut(i, app) => {
+                let pinned = crate::views::start::pinned(&self.st);
+                self.set(|c| c.bar.put_in_folder(i, &app, pinned));
+            }
+            Act::FolderTake(i, app) => self.set(|c| {
+                if let Some(f) = c.bar.start_folders.get_mut(i) {
+                    f.apps.retain(|a| *a != app);
+                }
+            }),
+            Act::FolderMove(i, by) => self.set(|c| {
+                let to = i.saturating_add_signed(by);
+                if i.max(to) < c.bar.start_folders.len() {
+                    c.bar.start_folders.swap(i, to);
+                }
+            }),
+            Act::FolderDelete(i) => {
+                self.act(Act::Folder(None), at);
+                self.set(|c| {
+                    if i < c.bar.start_folders.len() {
+                        c.bar.start_folders.remove(i);
+                    }
+                });
+            }
+            Act::FolderArrange(i, on) => {
+                self.act(Act::Folder(Some(i)), at);
+                if on {
+                    let mut t = TextBox::new(self.st.cfg.bar.start_folders.get(i).map_or("", |f| f.name.as_str()));
+                    t.select_all();
+                    self.st.drafts.insert(Field::FolderName, t);
+                    self.set_field(Some(Field::FolderName));
+                    self.st.arrange = true;
+                }
+            }
             Act::Uninstall(id) => {
                 self.expect();
                 self.close(false);
@@ -99,7 +152,7 @@ impl App {
                 c.bar.icons.remove(&id);
             }),
             Act::CloseApp(id) => {
-                for h in self.windows_of(&id) {
+                for h in self.windows_of(&id, at.monitor) {
                     wins::close(h);
                 }
             }
@@ -189,6 +242,22 @@ impl App {
                 }
                 self.todos_changed();
             }
+            Act::TaskDone(id) => {
+                let Some(t) = self.st.tasks_of_google.list.iter_mut().find(|t| t.id == id) else { return };
+                t.done ^= true;
+                crate::tasks::tick(&self.link, t, t.done);
+                self.dirty |= topic::LISTS | topic::AGENDA;
+            }
+            Act::TasksScript => {
+                if self.copy(smooth_core::google_tasks::SCRIPT) {
+                    self.say(tr("Copied"), "Google Apps Script");
+                }
+            }
+            Act::TasksForget => {
+                crate::tasks::forget();
+                self.st.tasks_of_google = Default::default();
+                self.dirty |= topic::VIEW | topic::LISTS | topic::AGENDA;
+            }
             Act::Agent(id) => {
                 if self.st.toast.as_ref().is_some_and(|t| t.to == To::Thread(id.clone())) {
                     self.st.toast = None;
@@ -208,9 +277,10 @@ impl App {
                 }
             }
             Act::NoteDismiss(id) => self.dismiss(id),
-            Act::NotesClear => {
-                let _ = self.to.notes.send(notify::Cmd::Clear);
-                self.st.notes.clear();
+            Act::NotesClear(tab) => {
+                let ids: Vec<u32> = self.st.notes_on(tab).map(|n| n.id).collect();
+                self.st.notes.retain(|n| !ids.contains(&n.id));
+                let _ = self.to.notes.send(notify::Cmd::RemoveAll(ids));
                 self.st.toast = None;
                 self.dirty |= topic::NOTES;
             }
@@ -225,6 +295,10 @@ impl App {
 
             Act::Day(d) => {
                 self.st.day = d;
+                self.dirty |= topic::VIEW;
+            }
+            Act::WholeDay(on) => {
+                self.st.whole_day = on;
                 self.dirty |= topic::VIEW;
             }
             Act::Month => {
@@ -284,6 +358,11 @@ impl App {
             Act::Output(id) => {
                 self.st.sound.device.clone_from(&id);
                 let _ = self.to.audio.send(audio::Cmd::Device(id));
+                self.dirty |= topic::SOUND;
+            }
+            Act::Mixer => {
+                self.st.mixer ^= true;
+                let _ = self.to.audio.send(audio::Cmd::Watch(self.st.mixer));
                 self.dirty |= topic::SOUND;
             }
             Act::Mute => {
@@ -371,6 +450,18 @@ impl App {
                 self.st.claude_ready = crate::install::claude_ready();
                 self.dirty |= topic::VIEW | topic::LIMITS;
             }
+            Act::GoogleSignIn => {
+                self.st.google.waiting = true;
+                self.dirty |= topic::VIEW;
+                crate::google::sign_in(&self.link);
+            }
+            Act::GoogleStop => {
+                self.st.google.waiting = false;
+                self.dirty |= topic::VIEW;
+                crate::google::stop_waiting();
+            }
+            Act::GoogleSignOut(email) => crate::google::sign_out(&self.link, email),
+            Act::GoogleForget => crate::google::forget_client(&self.link),
             Act::LookForUpdate => self.look_for_update(),
             Act::Update => {
                 if let (Some(r), false) = (self.st.update.newer().cloned(), self.st.update.busy()) {
@@ -399,12 +490,12 @@ impl App {
         }
     }
 
-    fn windows_of(&self, id: &str) -> Vec<isize> {
-        self.st.tasks.iter().find(|t| t.id == id).map(|t| t.windows.clone()).unwrap_or_default()
+    fn windows_of(&self, id: &str, monitor: isize) -> Vec<isize> {
+        self.st.windows_on(id, monitor).iter().map(|w| w.hwnd).collect()
     }
     /// A click on an app: start it, bring it forward, put it away, or go to its next window.
-    fn app(&mut self, id: &str) {
-        let w = self.windows_of(id);
+    fn app(&mut self, id: &str, monitor: isize) {
+        let w = self.windows_of(id, monitor);
         let front = w.iter().position(|h| *h == self.st.active);
         let away = front.is_some_and(|i| self.st.wins.iter().any(|x| x.hwnd == w[i] && x.minimized));
         let Some(first) = w.first().copied() else {
@@ -431,7 +522,9 @@ impl App {
     }
     /// A click on something an app said: bring it forward. Unlike a click on its icon, this never puts it away.
     fn show(&mut self, id: &str) {
-        let Some(w) = smooth_core::tasks::to_show(&self.windows_of(id), self.st.active) else {
+        // On whatever screen it is.
+        let all: Vec<isize> = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd).is_some_and(|o| o == id)).map(|w| w.hwnd).collect();
+        let Some(w) = smooth_core::tasks::to_show(&all, self.st.active) else {
             return self.launch(id.to_string(), false);
         };
         self.close(false);
@@ -469,7 +562,8 @@ impl App {
         if let (Some(t), Some(screen)) = (self.st.tray.get(i).cloned(), self.screen(at.monitor)) {
             let x = screen.m.x + (at.x * screen.scale).round() as i32;
             let y = screen.m.y + (at.y * screen.scale).round() as i32;
-            if c == tray::Click::Right && self.panel() == Some(&What::Quick(Quick::Main)) {
+            // Some programs open their menu with the left button too.
+            if c == tray::Click::Right || self.shown.panel.is_none() {
                 self.begin_tray_menu(screen.input, t.hwnd, tray::owner_pid(&t));
             }
             tray::click(&t, c, x, y);
@@ -509,8 +603,15 @@ impl App {
                 let day = if f == Field::Agenda && e.day == today { self.st.day } else { e.day };
                 match (f, e.minutes) {
                     (Field::Todo, None) => {
-                        self.st.todos.push(Todo { text: e.title, done: false, day });
+                        self.st.todos.push(Todo { text: e.title, done: false, day, key: String::new() });
                         self.todos_changed();
+                        self.after(Tick::Tasks, 0);
+                    }
+                    (_, m) if self.st.target().is_some() => {
+                        let to = self.st.target().cloned().unwrap_or_default();
+                        crate::google::add(&self.link, &to, e.title, day, m);
+                        self.st.day = day;
+                        self.dirty |= topic::VIEW;
                     }
                     (_, m) => {
                         self.st.own.push(OwnEvent { title: e.title, start: day.at(m.unwrap_or(0)) });
@@ -545,17 +646,37 @@ impl App {
                 }
             }
             Field::Calendar => {
-                let url = text.replacen("webcal://", "https://", 1);
-                if url.starts_with("http://") {
+                // Several can be pasted at once.
+                let urls: Vec<String> = text.split_whitespace().map(|u| u.replacen("webcal://", "https://", 1)).collect();
+                if urls.iter().any(|u| !u.starts_with("https://")) {
                     self.say(tr("Only addresses that start with https:// work"), "");
-                } else if url.starts_with("https://") {
+                } else if !urls.is_empty() {
+                    clear(self);
+                    // Another one can follow right away.
+                    self.set(|c| c.feeds.calendars.extend(urls));
+                }
+            }
+            Field::TasksScript => {
+                if text.is_empty() {
+                } else if crate::tasks::introduce(&text) {
                     clear(self);
                     self.set_field(None);
-                    self.set(|c| {
-                        if !c.feeds.calendars.contains(&url) {
-                            c.feeds.calendars.push(url)
-                        }
-                    });
+                    self.st.tasks_of_google.linked = true;
+                    self.after(Tick::Tasks, 0);
+                    self.dirty |= topic::VIEW;
+                } else {
+                    self.say(tr("That is not the address"), tr("It begins with https://script.google.com/ and ends with /exec"));
+                }
+            }
+            Field::GoogleClient => {
+                if text.is_empty() {
+                } else if crate::google::introduce(&text) {
+                    clear(self);
+                    self.set_field(None);
+                    self.st.google.ready = true;
+                    self.dirty |= topic::VIEW;
+                } else {
+                    self.say(tr("That is not the file"), tr("Google gives it for a client of the kind “Desktop app”"));
                 }
             }
             Field::Limits => {
@@ -575,6 +696,11 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
+            Field::FolderName => {
+                self.set_field(Some(Field::Search));
+                self.st.arrange = self.st.folder.and_then(|i| self.st.cfg.bar.start_folders.get(i)).is_some_and(|f| f.apps.is_empty());
+                self.dirty |= topic::VIEW;
+            }
             Field::Name | Field::Font | Field::Github => self.set_field(None),
         }
     }
@@ -584,6 +710,15 @@ impl App {
         let t = self.st.draft(f).trim().to_string();
         match f {
             Field::Name => self.set(|c| c.general.name = t),
+            Field::FolderName => {
+                if let Some(i) = self.st.folder.filter(|_| !t.is_empty()) {
+                    self.set(|c| {
+                        if let Some(f) = c.bar.start_folders.get_mut(i) {
+                            f.name = t;
+                        }
+                    });
+                }
+            }
             Field::Font => self.set(|c| c.look.font = t),
             Field::Github => {
                 // A pasted address of the profile is fine too.

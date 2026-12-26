@@ -6,11 +6,11 @@ use crate::{layout, views};
 use smooth_compose::{Bitmap, Gfx, Painter};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::config::{Agents, Config, Island};
+use smooth_core::config::{Agents, Config, Folder, Island};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Sky, Town, Weather};
-use smooth_core::i18n::tr;
+use smooth_core::i18n::{tr, Tongue};
 use smooth_core::ics::Event;
 use smooth_core::release::{Note, Release, Version};
 use smooth_core::removal::{Entry, Remove};
@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use windows::core::Result;
 use windows::Win32::System::WinRT::*;
 
-/// `what out.png [light] [pl] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`; with an accent the
+/// `what out.png [light] [pl|it] [scale=1.5] [wall=picture.jpg] [accent=#rrggbb]`; with an accent the
 /// picture is used as it is, so that several views can be put back into one scene.
 pub fn run(args: &[String]) -> Result<()> {
     unsafe {
@@ -35,14 +35,14 @@ pub fn run(args: &[String]) -> Result<()> {
         let _queue = CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?;
         let has = |f: &str| args.iter().any(|a| a == f);
         let val = |f: &str| args.iter().find_map(|a| a.strip_prefix(f)?.strip_prefix('='));
-        smooth_core::i18n::set_polish(has("pl"));
+        smooth_core::i18n::speak(args.iter().map(|a| Tongue::of(a)).find(|t| *t != Tongue::English && has(t.code())).unwrap_or_default());
         let gfx = Gfx::new()?;
         let scale: f32 = val("scale").and_then(|s| s.parse().ok()).unwrap_or(1.0);
         let mut st = demo(!has("light"), val("wall"), val("accent").and_then(Color::parse));
         let name = args.first().map_or("bar", |s| s.as_str());
         if name == "layers" {
             let dir = std::path::PathBuf::from(args.get(1).map_or(".", |s| s.as_str()));
-            let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| *a != "light" && *a != "pl" && !a.contains('=')).collect();
+            let names: Vec<_> = args[2.min(args.len())..].iter().filter(|a| *a != "light" && *a != "pl" && *a != "it" && !a.contains('=')).collect();
             // Sharp enough to be seen from up close.
             crate::icons::SIZE.store(256, std::sync::atomic::Ordering::Relaxed);
             let picture = |f: &str| val(f).and_then(|p| os::image::load(p, 512).ok()).map(|p| Bitmap::new(p.w, p.h, p.bgra));
@@ -89,11 +89,78 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.tab = Tab::Todo;
             What::Home
         }
+        "tasks" | "tasks-day" => {
+            use smooth_core::google_tasks::{Task, Tasks};
+            let day = st.day;
+            let t = |id: &str, title: &str, due: Option<i64>, done| Task {
+                id: id.into(),
+                title: title.into(),
+                due: due.map(|n| day.add(n)),
+                done,
+                link: "https://tasks.google.com/".into(),
+                ..Default::default()
+            };
+            let list = vec![
+                t("a", "Send the quote to the printer", Some(-2), false),
+                t("b", "Water the plants", Some(0), false),
+                t("c", "Sort the photos", None, false),
+                t("d", "Book train tickets", Some(0), true),
+                t("e", "Renew the domain", Some(2), false),
+            ];
+            st.tasks_of_google = Tasks { linked: true, known: true, list, problem: None };
+            st.todos.clear();
+            st.tab = Tab::Todo;
+            if name == "tasks-day" {
+                st.day = day.add(2);
+            }
+            What::Home
+        }
+        "busy" | "busy-whole" => {
+            st.whole_day = name.ends_with("whole");
+            let day = st.day;
+            st.events.extend((0..22).map(|i| Event {
+                title: format!("Call {}", i + 1),
+                start: day.at(480 + i * 25),
+                end: day.at(500 + i * 25),
+                color: Some(smooth_core::ics::color(i as usize)),
+                ..Default::default()
+            }));
+            What::Home
+        }
+        "feeds" => {
+            let url = |i: usize| format!("https://calendar.google.com/{i}");
+            st.cfg.feeds.calendars = (0..4).map(url).collect();
+            let feed = |name: &str, n, problem: Option<&str>| Feed {
+                name: Some(name.into()).filter(|n: &String| !n.is_empty()),
+                events: vec![Event::default(); n],
+                problem: problem.map(str::to_string),
+                failed: 0,
+            };
+            st.feeds = [(url(0), feed("Lavoro", 128, None)), (url(1), feed("Team", 1, None)), (url(2), feed("", 0, Some("HTTP 404")))].into();
+            st.google = google(false);
+            What::Settings(Page::Feeds)
+        }
+        "chats" => {
+            st.tab = Tab::Chats;
+            What::Home
+        }
         "notes" => {
             st.tab = Tab::Notes;
             What::Home
         }
         "start" => What::Start,
+        "folder" | "folder-arrange" => {
+            st.folder = Some(0);
+            st.arrange = name.ends_with("arrange");
+            st.drafts.insert(Field::FolderName, TextBox::new(&st.cfg.bar.start_folders[0].name));
+            What::Start
+        }
+        "menu-folder" => What::Menu(Menu::Folder(0)),
+        "menu-tofolder" => What::Menu(Menu::ToFolder("Notes".into())),
+        "google" | "google-new" => {
+            st.google = google(name == "google");
+            What::Settings(Page::Feeds)
+        }
         "search" => {
             st.drafts.insert(Field::Search, TextBox::new("no"));
             st.field = Some(Field::Search);
@@ -143,10 +210,56 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
         }
         "switcher" => What::Switcher,
         "windows" => What::Windows("Notes".into()),
+        "media-preview" | "media-paused" => {
+            let id = "MSEdge";
+            st.players.push(os::media::Player { key: 1, app: id.into(), playing: name == "media-preview", can_play_pause: true, can_prev: true, can_next: true });
+            st.owner.insert(401, id.into());
+            st.wins.push(os::wins::Win { hwnd: 401, title: "Northern Lights – The Quiet Hours".into(), aumid: id.into(), exe: String::new(), pid: 1, minimized: true, monitor: 1 });
+            What::Windows(id.into())
+        }
         "carried" => What::Carried(61),
         "quick" => What::Quick(Quick::Main),
+        "tray-quick" | "tray-pins" | "tray-bar" => {
+            for (id, label) in [
+                ("Microsoft.Windows.Explorer", "Explorer"),
+                (r"C:\Windows\System32\notepad.exe", "Notepad"),
+                (r"C:\Windows\System32\Taskmgr.exe", "Task Manager"),
+                ("MSEdge", "Microsoft Edge"),
+                (r"C:\Windows\System32\SnippingTool.exe", "Snipping Tool"),
+                (r"C:\Windows\System32\mstsc.exe", "Remote Desktop"),
+            ] {
+                let Some(p) = crate::icons::load(id) else { continue };
+                let i = st.tray.len();
+                st.icons.borrow_mut().insert(format!("tray:{i}"), Some(Bitmap::new(p.w, p.h, p.bgra.clone())));
+                let mut icon = os::tray::Icon::default();
+                icon.tip = label.into();
+                icon.pin_key = id.into();
+                icon.image = Some(Arc::new(p));
+                st.tray.push(icon);
+                if matches!(i, 0 | 2 | 3) {
+                    st.cfg.bar.toggle_tray_pin(id);
+                }
+            }
+            match name {
+                "tray-bar" => {
+                    st.cfg.bar.order.retain(|i| !matches!(i, Island::Wallpaper | Island::Github | Island::Ai));
+                    st.tasks.retain(|t| matches!(t.id.as_str(), "Microsoft.Windows.Explorer" | "MSEdge" | "Notes"));
+                    st.code = None;
+                    return Some(vec![]);
+                }
+                "tray-quick" => What::Quick(Quick::Main),
+                _ => What::Quick(Quick::Tray),
+            }
+        }
         "wifi" => What::Quick(Quick::Wifi),
         "bluetooth" => What::Quick(Quick::Bluetooth),
+        "mixer" | "mixer-empty" => {
+            st.mixer = true;
+            if name == "mixer-empty" {
+                st.sound.sessions.clear();
+            }
+            What::Quick(Quick::Main)
+        }
         "sound" => What::Quick(Quick::Sound),
         "power" => What::Quick(Quick::Power),
         "weather" => What::Weather,
@@ -179,7 +292,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     st.code = None;
                 }
                 if mode == "next" {
-                    st.events[0].start = st.now + 720;
+                    st.events[0].start = st.now + 480;
                 }
                 What::Island(Island::Pill)
             }
@@ -319,6 +432,28 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
     Ok(())
 }
 
+fn google(connected: bool) -> smooth_core::google::Status {
+    use smooth_core::google::{Calendar, Status};
+    let one = |id: &str, name: &str, color: &str, writable| Calendar {
+        id: id.into(),
+        name: name.into(),
+        color: Color::parse(color),
+        writable,
+        primary: id.contains('@'),
+        selected: true,
+        account: "ada@example.com".into(),
+    };
+    if !connected {
+        return Status::default();
+    }
+    Status {
+        ready: true,
+        waiting: false,
+        accounts: vec![("ada@example.com".into(), false)],
+        calendars: vec![one("ada@example.com", "Ada", "#7986cb", true), one("team", "Team", "#f4511e", true), one("holidays", "Holidays", "#0b8043", false)],
+    }
+}
+
 fn new_version(newer: bool) -> Update {
     let own = Version::own();
     let item = |t: &str| Note::Item(t.into());
@@ -438,7 +573,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     cfg.weather.town = Some(Town { name: "Kraków".into(), region: "Małopolskie, Polska".into(), lat: 50.0, lon: 20.0 });
     cfg.feeds.github = "ada".into();
     cfg.bar.hidden_apps = vec!["Hidden".into()];
-    let mut st = State::new(cfg, os::util::SystemLook { dark, transparency: true, animations: true, h24: true, polish: false });
+    let mut st = State::new(cfg, os::util::SystemLook { dark, transparency: true, animations: true, h24: true, tongue: Default::default(), accent: None });
     let day = Date::new(2026, 5, 14);
     (st.now, st.day) = (day.at(16 * 60 + 29), day);
     st.user = "Ada Nowak".into();
@@ -479,6 +614,9 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     (notes.target, notes.remove) = (r"C:\Program Files\Notes\notes.exe".into(), Remove::Entry(Entry { name: "Notes".into(), ..Default::default() }));
     let ids: Vec<String> = st.apps.iter().map(|a| a.id.clone()).collect();
     st.taskbar_pins = ids[..5].to_vec();
+    let many: Vec<String> = (0..3).flat_map(|_| ids.clone()).enumerate().map(|(i, id)| if i < ids.len() { id } else { format!(r"C:\Windows\{i}.exe") }).take(12).collect();
+    st.cfg.bar.start_folders =
+        vec![Folder { name: tr("Apps").into(), apps: many }, Folder { name: tr("Music").into(), apps: ids[2..7].to_vec() }, Folder { name: tr("New folder").into(), apps: vec![] }];
     st.tasks = ids
         .iter()
         .enumerate()
@@ -556,8 +694,8 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
     st.mode = Some(os::power::Mode::Balanced);
     st.plans = vec![os::power::Plan { id: 1, name: "Balanced".into(), active: true }, os::power::Plan { id: 2, name: "High performance".into(), active: false }];
     const GB: u64 = 1 << 30;
-    let disk = |letter, label: &str, free, total| os::stats::Disk { letter, label: label.into(), free: free * GB, total: total * GB };
-    st.stats = os::stats::Stats { cpu: 0.41, mem_used: 27 * GB, mem_total: 32 * GB, disks: vec![disk('C', "", 296, 953), disk('D', "Games", 120, 1862)], down: 1.4e6, up: 9.2e4 };
+    let disk = |letter, label: &str, free, total, busy| os::stats::Disk { letter, label: label.into(), free: free * GB, total: total * GB, busy };
+    st.stats = os::stats::Stats { cpu: 0.41, mem_used: 27 * GB, mem_total: 32 * GB, disks: vec![disk('C', "", 296, 953, 0.23), disk('D', "Games", 120, 1862, 0.04)], down: 1.4e6, up: 9.2e4 };
     st.cpu = (0..60).map(|i| 0.25 + 0.2 * (i as f32 * 0.35).sin().abs() + if i % 13 == 0 { 0.25 } else { 0.0 }).collect();
     st.traffic = (0..60).map(|i| (6e5 + 5e5 * (i as f32 * 0.3).sin(), 1e5 + 8e4 * (i as f32 * 0.5).cos())).collect();
     st.top = [("explorer", 0.12, 900), ("notepad", 0.06, 420), ("regedit", 0.02, 300), ("write", 0.01, 210), ("hh", 0.01, 120), ("splwow64", 0.0, 80)]
@@ -574,9 +712,14 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         at: utc - ago,
         face: None,
         link: None,
+        chat: smooth_core::toast::chat(app, "", ""),
     };
     st.notes = vec![
         note(1, "Mail", "MSEdge", "Olek Kowal", "Are we still on for tomorrow? I can bring the prints.", 240),
+        note(3, "WhatsApp", "", "Marta Conti", "Shall we meet at the station?", 60),
+        note(4, "Telegram Desktop", "", "Garden group", "Piotr: the seeds have arrived", 900),
+        note(5, "Google Chat", "", "Release", "The new build is ready to be tried", 2000),
+        note(6, "Google Meet", "", "Design review", "Somebody is waiting to be let in", 3100),
         note(2, "Calendar", "Microsoft.WindowsNotepad_8wekyb3d8bbwe!App", "Design review", "Starts in 15 minutes in the small room", 3000),
     ];
     st.code = Some(Code { digits: "482913".into(), from: "Messages".into(), copied: false, until: Instant::now() + Duration::from_secs(60) });
@@ -589,9 +732,15 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         st.stash.push(k, utc - t, None);
     }
     st.stash.items[1].pinned = true;
-    st.todos = [("Send the invoice", false), ("Water the plants", false), ("Book train tickets", true)].iter().map(|t| Todo { text: t.0.into(), done: t.1, day }).collect();
-    let ev = |t: &str, place: &str, d: i64, m: i64, len: i64| Event { title: t.into(), place: place.into(), start: day.add(d).at(m), end: day.add(d).at(m + len), all_day: false };
+    st.todos = [("Send the invoice", false), ("Water the plants", false), ("Book train tickets", true)].iter().map(|t| Todo { text: t.0.into(), done: t.1, day, key: String::new() }).collect();
+    let ev = |t: &str, place: &str, d: i64, m: i64, len: i64| Event { title: t.into(), place: place.into(), start: day.add(d).at(m), end: day.add(d).at(m + len), ..Default::default() };
     st.events = vec![ev("Design review", "Small room", 0, 990, 45), ev("Dinner with Ola", "", 0, 1140, 90), ev("Dentist", "", 2, 600, 30), ev("Release day", "", 4, 540, 60)];
+    st.google = google(true);
+    st.cfg.feeds.new_events = "ada@example.com".into();
+    for (e, color) in st.events.iter_mut().zip(["#f4511e", "#7986cb", "#0b8043", "#7986cb"]) {
+        e.color = Color::parse(color);
+    }
+    st.events[0].meet = "https://meet.google.com/abc-defg-hij".into();
     st.own = vec![OwnEvent { title: "Call the bank".into(), start: day.at(17 * 60 + 30) }];
     st.weather = Some(Weather {
         temp: 17.0,

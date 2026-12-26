@@ -2,7 +2,7 @@
 use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{Color, Palette};
-use smooth_core::config::{Agents, Config, Island};
+use smooth_core::config::{Agents, AppsOn, Config, Island};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
@@ -50,6 +50,7 @@ pub enum What {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quick {
     Main,
+    Tray,
     Wifi,
     Bluetooth,
     Sound,
@@ -60,6 +61,9 @@ pub enum Quick {
 pub enum Menu {
     App(String),
     StartApp(String),
+    /// Which folder of Start an app should go to.
+    ToFolder(String),
+    Folder(usize),
     /// Asks first: many uninstallers do not.
     Uninstall(String),
     File(String),
@@ -67,7 +71,7 @@ pub enum Menu {
     Power,
     Stash(u64),
     /// A program that may have nothing but its icon in the notification area.
-    Tray(u32),
+    Tray(Option<u32>, String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +97,8 @@ pub enum Tab {
     #[default]
     Stash,
     Todo,
+    /// Notifications of the programs for talking to each other, and all others.
+    Chats,
     Notes,
 }
 
@@ -106,6 +112,12 @@ pub enum Field {
     Town,
     Github,
     Calendar,
+    /// The address of the script with the tasks of Google.
+    TasksScript,
+    /// The client to sign in to Google with.
+    GoogleClient,
+    /// The name of the open folder in Start.
+    FolderName,
     /// A file or address with limits.
     Limits,
     Name,
@@ -122,6 +134,7 @@ pub enum Slide {
     App(String),
     Seek,
     Tint,
+    IconSize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,6 +164,17 @@ pub enum Act {
     Pin(String),
     Unpin(String),
     StartPin(String, bool),
+    /// Open a folder in Start, or go back from it.
+    Folder(Option<usize>),
+    /// Make one, perhaps with an app in it.
+    FolderNew(Option<String>),
+    FolderPut(usize, String),
+    FolderTake(usize, String),
+    /// By so many places.
+    FolderMove(usize, isize),
+    FolderDelete(usize),
+    /// Choose the name and the apps of a folder.
+    FolderArrange(usize, bool),
     Uninstall(String),
     HideApp(String),
     ChooseIcon(String),
@@ -177,14 +201,21 @@ pub enum Act {
     Edit(String),
     TodoDone(usize),
     TodoDelete(usize),
+    /// Tick off a task of Google, by its id, or take that back.
+    TaskDone(String),
+    TasksScript,
+    TasksForget,
     NoteOpen(u32),
     /// Show a thread of T3 Code.
     Agent(String),
     NoteDismiss(u32),
-    NotesClear,
+    /// Those on this tab.
+    NotesClear(Tab),
     CopyCode,
     Day(Date),
     Month,
+    /// All of a day that does not fit below the calendar.
+    WholeDay(bool),
     EventDelete(usize),
     Field(Field),
     Submit(Field),
@@ -196,6 +227,7 @@ pub enum Act {
     Connect(String, bool),
     Disconnect,
     Output(String),
+    Mixer,
     Mute,
     MuteApp(String, bool),
     Mode(os::power::Mode),
@@ -211,6 +243,11 @@ pub enum Act {
     Set(Change),
     Autostart(bool),
     ClaudeSetup,
+    GoogleSignIn,
+    /// Do not wait for the browser any longer.
+    GoogleStop,
+    GoogleSignOut(String),
+    GoogleForget,
     /// Ask for a new version now.
     LookForUpdate,
     Update,
@@ -329,6 +366,45 @@ pub enum Pill {
     Idle,
 }
 
+/// A calendar at an address.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Feed {
+    pub name: Option<String>,
+    pub events: Vec<Event>,
+    pub problem: Option<String>,
+    /// How often in a row it has failed.
+    pub failed: u32,
+}
+
+/// One thing to do.
+#[derive(Clone)]
+pub struct ToDo {
+    pub title: String,
+    pub done: bool,
+    /// The day it was for, if that is over.
+    pub late: Option<Date>,
+    pub link: String,
+    pub act: Act,
+    /// Which to-do of this computer it is.
+    pub own: Option<usize>,
+}
+
+/// One line of a day.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Entry {
+    pub start: i64,
+    pub end: i64,
+    pub title: String,
+    pub place: String,
+    pub color: Option<Color>,
+    pub link: String,
+    pub meet: String,
+    /// Which of the user's own events it is.
+    pub own: Option<usize>,
+    /// A task of Google: its id, and whether it is done.
+    pub task: Option<(String, bool)>,
+}
+
 pub struct State {
     pub cfg: Config,
     pub look: os::util::SystemLook,
@@ -355,9 +431,11 @@ pub struct State {
     pub wanted: RefCell<HashSet<String>>,
 
     pub track: Option<os::media::Track>,
+    pub players: Vec<os::media::Player>,
     pub cover: Option<(Arc<Pixels>, Rc<Bitmap>, Option<Color>)>,
     pub levels: [f32; os::audio::BANDS],
     pub sound: os::audio::Sound,
+    pub mixer: bool,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
     pub screens: Vec<os::power::Screen>,
@@ -382,9 +460,15 @@ pub struct State {
 
     pub weather: Option<Weather>,
     pub towns: Vec<Town>,
+    /// From all calendars, in order.
     pub events: Vec<Event>,
+    pub google: smooth_core::google::Status,
+    /// The calendars at addresses, by address.
+    pub feeds: HashMap<String, Feed>,
     pub own: Vec<OwnEvent>,
+    /// To-dos of this computer. Once Google has the tasks, those that are not there yet.
     pub todos: Vec<Todo>,
+    pub tasks_of_google: smooth_core::google_tasks::Tasks,
     pub stash: Stash,
     pub screen: ScreenTime,
     pub accounts: Vec<Plan>,
@@ -400,9 +484,13 @@ pub struct State {
     pub tab: Tab,
     pub day: Date,
     pub month: bool,
+    pub whole_day: bool,
     pub drafts: BTreeMap<Field, TextBox>,
     pub field: Option<Field>,
     pub results: Vec<Hit>,
+    /// The open folder in Start, and whether it is being arranged.
+    pub folder: Option<usize>,
+    pub arrange: bool,
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
     pub sort: Sort,
@@ -412,6 +500,8 @@ pub struct State {
     pub wifi_ask: Option<String>,
     pub switch: Vec<isize>,
     pub monitor: isize,
+    /// The main one of the screens with a bar.
+    pub main: isize,
     pub claude_ready: bool,
     pub autostart: bool,
 }
@@ -441,9 +531,11 @@ impl State {
             icons: Default::default(),
             wanted: Default::default(),
             track: None,
+            players: vec![],
             cover: None,
             levels: Default::default(),
             sound: Default::default(),
+            mixer: false,
             net: Default::default(),
             battery: None,
             screens: vec![],
@@ -464,8 +556,11 @@ impl State {
             weather: None,
             towns: vec![],
             events: vec![],
+            google: Default::default(),
+            feeds: Default::default(),
             own: vec![],
             todos: vec![],
+            tasks_of_google: Default::default(),
             stash: Default::default(),
             screen: Default::default(),
             accounts: vec![],
@@ -479,9 +574,12 @@ impl State {
             tab: Tab::Stash,
             day: Date::of(now),
             month: false,
+            whole_day: false,
             drafts: Default::default(),
             field: None,
             results: vec![],
+            folder: None,
+            arrange: false,
             clips: vec![],
             sort: Sort::All,
             selected: 0,
@@ -489,6 +587,7 @@ impl State {
             wifi_ask: None,
             switch: vec![],
             monitor: 0,
+            main: 0,
             claude_ready: false,
             autostart: false,
         }
@@ -546,6 +645,28 @@ impl State {
     pub fn pins(&self) -> &[String] {
         self.cfg.bar.pins.as_deref().unwrap_or(&self.taskbar_pins)
     }
+    /// Whether the bar of a screen leaves out what is on the others.
+    fn own_only(&self, monitor: isize) -> bool {
+        let b = &self.cfg.bar;
+        b.all_screens && (b.apps_on == AppsOn::Own || b.apps_on == AppsOn::MainAndOwn && monitor != self.main)
+    }
+    /// The app buttons of one screen.
+    pub fn tasks_on(&self, monitor: isize) -> Vec<Task> {
+        if !self.own_only(monitor) {
+            return self.tasks.clone();
+        }
+        smooth_core::tasks::only(&self.tasks, monitor == self.main, |h| self.wins.iter().any(|w| w.hwnd == h && w.monitor == monitor))
+    }
+    /// The windows an app button of that screen stands for, front to back. If they are all elsewhere, those.
+    pub fn windows_on(&self, id: &str, monitor: isize) -> Vec<&os::wins::Win> {
+        let all: Vec<_> = self.wins.iter().filter(|w| self.owner.get(&w.hwnd).is_some_and(|o| o == id)).collect();
+        let own: Vec<_> = all.iter().copied().filter(|w| w.monitor == monitor).collect();
+        if own.is_empty() || !self.own_only(monitor) {
+            all
+        } else {
+            own
+        }
+    }
     pub fn pill(&self) -> Pill {
         let now = Instant::now();
         let toast = self.toast.as_ref().map(|t| t.until).filter(|t| *t > now);
@@ -595,21 +716,59 @@ impl State {
     fn next_event(&self) -> Option<usize> {
         self.events.iter().position(|e| !e.all_day && e.start >= self.now - 300 && e.start <= self.now + 3600)
     }
-    /// Events of one day, own ones included, in order: start, end, title, place, index of an own event.
-    pub fn agenda(&self, day: Date) -> Vec<(i64, i64, String, String, Option<usize>)> {
+    /// Events of one day, own ones included, in order.
+    pub fn agenda(&self, day: Date) -> Vec<Entry> {
         let (a, b) = (day.at(0), day.add(1).at(0));
         let mut v: Vec<_> = self
             .events
             .iter()
             .filter(|e| e.start < b && e.end.max(e.start + 1) > a)
-            .map(|e| (if e.all_day { a } else { e.start }, if e.all_day { b } else { e.end }, e.title.clone(), e.place.clone(), None))
+            .map(|e| Entry {
+                start: if e.all_day { a } else { e.start },
+                end: if e.all_day { b } else { e.end },
+                title: e.title.clone(),
+                place: e.place.clone(),
+                color: e.color,
+                link: e.link.clone(),
+                meet: e.meet.clone(),
+                own: None,
+                task: None,
+            })
             .collect();
-        v.extend(self.own.iter().enumerate().filter(|(_, e)| e.start >= a && e.start < b).map(|(i, e)| (e.start, e.start, e.title.clone(), String::new(), Some(i))));
-        v.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.cmp(&b.2)));
+        v.extend(self.own.iter().enumerate().filter(|(_, e)| e.start >= a && e.start < b).map(|(i, e)| Entry {
+            start: e.start,
+            end: e.start,
+            title: e.title.clone(),
+            own: Some(i),
+            ..Default::default()
+        }));
+        // Those of today are on the list of things to do.
+        let tasks = self.tasks_of_google.list.iter().filter(|t| t.due == Some(day) && (day != self.today() || !self.cfg.home.todo));
+        v.extend(tasks.map(|t| Entry { start: a, end: b, title: t.title.clone(), link: t.link.clone(), task: Some((t.id.clone(), t.done)), ..Default::default() }));
+        v.sort_by(|a, b| a.start.cmp(&b.start).then(a.title.cmp(&b.title)));
         v
     }
-    pub fn unread(&self) -> usize {
-        self.notes.len()
+    /// The calendar of Google that gets what is added here.
+    pub fn target(&self) -> Option<&smooth_core::google::Calendar> {
+        self.google.calendars.iter().find(|c| c.writable && c.id == self.cfg.feeds.new_events)
+    }
+    /// The list of things to do. Whether it is on this computer or with Google makes no difference.
+    pub fn to_do(&self) -> Vec<ToDo> {
+        let today = self.today();
+        let mine = self.todos.iter().enumerate().map(|(i, t)| ToDo { title: t.text.clone(), done: t.done, late: None, link: String::new(), act: Act::TodoDone(i), own: Some(i) });
+        let google = smooth_core::google_tasks::now(&self.tasks_of_google.list, today);
+        let google =
+            google.into_iter().map(|t| ToDo { title: t.title.clone(), done: t.done, late: t.due.filter(|d| *d < today && !t.done), link: t.link.clone(), act: Act::TaskDone(t.id.clone()), own: None });
+        let mut v: Vec<ToDo> = google.chain(mine).collect();
+        if self.tasks_of_google.linked {
+            v.sort_by_key(|t| t.done);
+        }
+        v
+    }
+    /// The notifications on one of the two tabs that have some. Without a tab for chats they are with the others.
+    pub fn notes_on(&self, t: Tab) -> impl Iterator<Item = &os::notify::Note> {
+        let apart = self.cfg.home.chats;
+        self.notes.iter().filter(move |n| (apart && n.chat.is_some()) == (t == Tab::Chats))
     }
 }
 
@@ -617,13 +776,36 @@ impl State {
 mod tests {
     use super::*;
     #[test]
+    fn a_second_screen_shows_what_is_on_it() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, tongue: Default::default(), accent: None });
+        st.main = 1;
+        for (hwnd, id, monitor) in [(10, "a", 1), (11, "a", 2), (12, "b", 1)] {
+            st.wins.push(os::wins::Win { hwnd, title: "x".into(), aumid: id.into(), exe: String::new(), pid: 1, minimized: false, monitor });
+            st.owner.insert(hwnd, id.into());
+        }
+        let task = |id: &str, windows: &[isize], pinned| Task { id: id.into(), windows: windows.to_vec(), pinned };
+        st.tasks = vec![task("pin", &[], true), task("a", &[10, 11], false), task("b", &[12], false)];
+        let shown = |st: &State, m| st.tasks_on(m).iter().map(|t| format!("{}{}", t.id, t.windows.len())).collect::<Vec<_>>().join(" ");
+        let windows = |st: &State, id, m| st.windows_on(id, m).iter().map(|w| w.hwnd).collect::<Vec<_>>();
+        assert_eq!((shown(&st, 1), shown(&st, 2)), ("pin0 a2 b1".into(), "pin0 a2 b1".into()));
+        st.cfg.bar.apps_on = AppsOn::MainAndOwn;
+        assert_eq!((shown(&st, 1), shown(&st, 2)), ("pin0 a2 b1".into(), "a1".into()));
+        assert_eq!((windows(&st, "a", 1), windows(&st, "a", 2)), (vec![10, 11], vec![11]));
+        assert_eq!(windows(&st, "b", 2), [12], "better the one elsewhere than a second one");
+        st.cfg.bar.apps_on = AppsOn::Own;
+        assert_eq!((shown(&st, 1), shown(&st, 2)), ("pin0 a1 b1".into(), "a1".into()));
+        // With a single bar nothing may go missing.
+        st.cfg.bar.all_screens = false;
+        assert_eq!(shown(&st, 1), "pin0 a2 b1");
+    }
+    #[test]
     fn a_holiday_lasts_all_day() {
-        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, polish: false });
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, tongue: Default::default(), accent: None });
         let d = Date::new(2026, 12, 24);
-        st.events = vec![Event { title: "Holiday".into(), place: String::new(), start: d.at(0), end: d.add(2).at(0), all_day: true }];
+        st.events = vec![Event { title: "Holiday".into(), place: String::new(), start: d.at(0), end: d.add(2).at(0), all_day: true, ..Default::default() }];
         for day in [d, d.add(1)] {
             let v = st.agenda(day);
-            assert_eq!((v.len(), v[0].0, v[0].1), (1, day.at(0), day.add(1).at(0)));
+            assert_eq!((v.len(), v[0].start, v[0].end), (1, day.at(0), day.add(1).at(0)));
         }
         assert!(st.agenda(d.add(2)).is_empty());
     }
