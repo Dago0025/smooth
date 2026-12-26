@@ -146,6 +146,22 @@ pub struct Item {
     pub folder: bool,
     pub size: u64,
 }
+/// Folders first, then by name as in Explorer: 2 before 10.
+fn sort(v: &mut [Item]) {
+    v.sort_by_cached_key(|i| (!i.folder, Name(HSTRING::from(&i.name))));
+}
+#[derive(PartialEq, Eq)]
+struct Name(HSTRING);
+impl Ord for Name {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        unsafe { StrCmpLogicalW(&self.0, &o.0) }.cmp(&0)
+    }
+}
+impl PartialOrd for Name {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
 /// What is in a folder: folders first, then by name. At most `max`, and how many there are.
 pub fn folder(path: &str, max: usize) -> std::io::Result<(Vec<Item>, usize)> {
     use std::os::windows::fs::MetadataExt;
@@ -157,7 +173,7 @@ pub fn folder(path: &str, max: usize) -> std::io::Result<(Vec<Item>, usize)> {
             (m.file_attributes() & 2 == 0).then(|| Item { name: e.file_name().to_string_lossy().into_owned(), folder: m.is_dir(), size: m.len() })
         })
         .collect();
-    v.sort_by_cached_key(|i| (!i.folder, i.name.to_lowercase()));
+    sort(&mut v);
     let n = v.len();
     v.truncate(max);
     Ok((v, n))
@@ -181,7 +197,7 @@ pub fn archive(path: &str, max: usize) -> Result<(Vec<Item>, usize)> {
                 v.push(Item { name: take(i.GetDisplayName(SIGDN_PARENTRELATIVEPARSING)?), folder, size });
             }
         }
-        v.sort_by_cached_key(|i| (!i.folder, i.name.to_lowercase()));
+        sort(&mut v);
         Ok((v, n))
     }
 }
@@ -350,4 +366,16 @@ pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) -> Option<std::thre
         f();
     };
     std::thread::Builder::new().name(name.into()).spawn(run).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn names_with_numbers() {
+        let i = |name: &str, folder| Item { name: name.into(), folder, size: 0 };
+        let mut v = [i("file 10", false), i("File 2", false), i("z", true), i("a", false)];
+        sort(&mut v);
+        assert_eq!(v.map(|i| i.name), ["z", "a", "File 2", "file 10"]);
+    }
 }

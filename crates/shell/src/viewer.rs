@@ -2,7 +2,7 @@
 //! keys go on choosing files in the window it was opened from, and it shows whichever is chosen there.
 //!
 //! Slow work happens on other threads; each answer carries the number of the question, and late ones are dropped.
-use crate::ui::{bytes, g};
+use crate::ui::g;
 use smooth_compose::{Align, Bitmap, Gfx, Layer, Painter, TextStyle};
 use smooth_core::color::{readable, rgb, Color, Palette};
 use smooth_core::config::{Config, Lang, Theme};
@@ -30,6 +30,7 @@ use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, LoadLibraryW};
+use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::System::WinRT::*;
 use windows::Win32::UI::Controls::RichEdit::*;
@@ -105,6 +106,9 @@ pub fn run(path: &str, owner: Option<isize>) -> Result<()> {
         }
         // Lets go of the file and of other programs before the parts of Windows that they need.
         VIEWER.take();
+        // Without the farewell of the libraries: a page may still be drawn on another thread, and what draws it does not
+        // take well to being unloaded in the middle of that.
+        let _ = TerminateProcess(GetCurrentProcess(), 0);
         Ok(())
     }
 }
@@ -1142,6 +1146,14 @@ impl Viewer {
     }
 }
 
+/// Small files are told apart by it.
+fn bytes(n: u64) -> String {
+    if n < 1024 {
+        format!("{n} B")
+    } else {
+        crate::ui::bytes(n)
+    }
+}
 fn bitmap(p: Pixels) -> Rc<Bitmap> {
     Bitmap::new(p.w, p.h, p.bgra)
 }
