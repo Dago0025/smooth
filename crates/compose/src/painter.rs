@@ -34,6 +34,27 @@ pub struct TextStyle {
     pub wrap: bool,
 }
 
+/// A piece of a paragraph.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Span<'a> {
+    pub text: &'a str,
+    pub size: f32,
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+    pub color: Color,
+    /// Empty, or not on this computer: the usual one.
+    pub family: &'a str,
+}
+/// A piece of an outline.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Line {
+    From(f32, f32),
+    To(f32, f32),
+    Curve([f32; 6]),
+    Close,
+}
+
 type Key = (u32, u16, Align, bool, bool);
 
 /// Fonts; the same for every device.
@@ -364,6 +385,124 @@ impl<'a> Painter<'a> {
             let mut buf = [0u16; 2];
             let grow = a.inset(-size, -size);
             self.dc.DrawText(glyph.encode_utf16(&mut buf), &f, &r(grow), &b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+        }
+    }
+    /// Lines and curves within a square of 1, stretched to `a`.
+    pub fn outline(&self, segs: &[Line], a: Rect, fill: Option<Color>, line: Option<(Color, f32)>) {
+        let v = |x: f32, y: f32| v2(a.x + x * a.w, a.y + y * a.h);
+        let g = self.path(|s| unsafe {
+            let mut open = false;
+            for l in segs {
+                match *l {
+                    Line::From(x, y) => {
+                        if open {
+                            s.EndFigure(D2D1_FIGURE_END_OPEN);
+                        }
+                        s.BeginFigure(v(x, y), D2D1_FIGURE_BEGIN_FILLED);
+                        open = true;
+                    }
+                    Line::To(x, y) if open => s.AddLine(v(x, y)),
+                    Line::Curve([a, b, c, d, e, f]) if open => s.AddBezier(&D2D1_BEZIER_SEGMENT { point1: v(a, b), point2: v(c, d), point3: v(e, f) }),
+                    Line::Close if open => {
+                        s.EndFigure(D2D1_FIGURE_END_CLOSED);
+                        open = false;
+                    }
+                    _ => {}
+                }
+            }
+            if open {
+                s.EndFigure(D2D1_FIGURE_END_OPEN);
+            }
+        });
+        let Some(g) = g else { return };
+        unsafe {
+            if let Some(b) = fill.and_then(|c| self.brush(c)) {
+                self.dc.FillGeometry(&g, &b, None);
+            }
+            if let Some((b, w)) = line.and_then(|l| Some((self.brush(l.0)?, l.1))) {
+                self.dc.DrawGeometry(&g, &b, w, None);
+            }
+        }
+    }
+    pub fn ellipse(&self, a: Rect, fill: Option<Color>, line: Option<(Color, f32)>) {
+        let e = D2D1_ELLIPSE { point: v2(a.cx(), a.cy()), radiusX: a.w / 2.0, radiusY: a.h / 2.0 };
+        unsafe {
+            if let Some(b) = fill.and_then(|c| self.brush(c)) {
+                self.dc.FillEllipse(&e, &b);
+            }
+            if let Some((b, w)) = line.and_then(|l| Some((self.brush(l.0)?, l.1))) {
+                self.dc.DrawEllipse(&e, &b, w, None);
+            }
+        }
+    }
+    /// A part of an image (left, top, right and bottom cut off, as parts of it), stretched to `a`.
+    pub fn image_part(&self, b: &Bitmap, a: Rect, cut: [f32; 4]) {
+        let Some(img) = self.upload(b) else { return };
+        let (w, h) = (b.w as f32, b.h as f32);
+        let from = D2D_RECT_F { left: cut[0] * w, top: cut[1] * h, right: (1.0 - cut[2]) * w, bottom: (1.0 - cut[3]) * h };
+        unsafe { self.dc.DrawBitmap(&img, Some(&r(a)), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, Some(&from), None) }
+    }
+    /// Draw with everything turned around a point, by degrees clockwise.
+    pub fn turned(&mut self, degrees: f32, x: f32, y: f32, draw: impl FnOnce(&mut Painter)) {
+        let (s, c) = degrees.to_radians().sin_cos();
+        // Around the point, then what the painter does anyway.
+        let (dx, dy) = (x - x * c + y * s, y - x * s - y * c);
+        let b = self.base;
+        let m = Matrix3x2 { M11: c * b.M11, M12: s * b.M22, M21: -s * b.M11, M22: c * b.M22, M31: dx * b.M11 + b.M31, M32: dy * b.M22 + b.M32 };
+        let mut p = Painter::new(self.dc, self.gfx, m, self.scale, self.size);
+        // What is out of sight can be turned into it.
+        p.seen = rect(-1e6, -1e6, 2e6, 2e6);
+        draw(&mut p);
+        drop(p);
+        unsafe { self.dc.SetTransform(&self.base) }
+    }
+    /// A paragraph in several styles, from `a.x` and `a.y` on and broken at `a.w`. Returns its height. `spacing` is a part of
+    /// the usual height of a line.
+    pub fn rich(&self, spans: &[Span], a: Rect, align: Align, wrap: bool, spacing: f32, draw: bool) -> f32 {
+        let text: Vec<u16> = spans.iter().flat_map(|s| s.text.encode_utf16()).collect();
+        let Some(first) = spans.first() else { return 0.0 };
+        let sh = &self.gfx.shared;
+        let made = || -> Result<IDWriteTextLayout> {
+            unsafe {
+                let f = sh.format(first.size, 400, align, true, false)?;
+                let l = sh.dwrite.CreateTextLayout(&text, &f, a.w.max(1.0), 1e6)?;
+                if !wrap {
+                    l.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+                }
+                let mut at = 0;
+                for s in spans {
+                    let r = DWRITE_TEXT_RANGE { startPosition: at, length: s.text.encode_utf16().count() as u32 };
+                    at += r.length;
+                    l.SetFontSize(s.size, r)?;
+                    if !s.family.is_empty() && sh.has_family(s.family) {
+                        l.SetFontFamilyName(&HSTRING::from(s.family), r)?;
+                    }
+                    if s.bold {
+                        l.SetFontWeight(DWRITE_FONT_WEIGHT_BOLD, r)?;
+                    }
+                    if s.italic {
+                        l.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, r)?;
+                    }
+                    l.SetUnderline(s.underline, r)?;
+                    if let Some(b) = self.brush(s.color).filter(|_| draw) {
+                        l.SetDrawingEffect(&b, r)?;
+                    }
+                }
+                Ok(l)
+            }
+        };
+        let Ok(l) = made() else { return 0.0 };
+        unsafe {
+            let mut m = DWRITE_TEXT_METRICS::default();
+            if (spacing - 1.0).abs() > 0.01 && l.GetMetrics(&mut m).is_ok() && m.lineCount > 0 {
+                let line = m.height / m.lineCount as f32;
+                let _ = l.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, line * spacing, line * spacing * 0.8);
+            }
+            let _ = l.GetMetrics(&mut m);
+            if let Some(b) = self.brush(first.color).filter(|_| draw) {
+                self.dc.DrawTextLayout(v2(a.x, a.y), &l, &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+            }
+            m.height
         }
     }
     pub(crate) fn svg(&self, source: &windows::Win32::System::Com::IStream, size: (f32, f32)) -> Result<()> {

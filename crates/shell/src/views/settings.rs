@@ -264,6 +264,19 @@ fn rows(l: &mut List, p: Page) {
                 l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
             }
             l.section(tr("Apps"));
+            let now = cfg.bar.files.as_ref().map(|f| f.id.as_str());
+            let some = st.file_managers();
+            if some.is_empty() {
+                l.row(tr("File manager"), tr("For another than Explorer, right-click its button on the bar"), 0.0);
+            } else {
+                let mut items: Vec<Pick> = vec![(tr("Explorer"), now.is_none(), Rc::new(|c: &mut Config| c.bar.files = None) as Change)];
+                // More than that do not fit; the one in use is the first of them.
+                for f in some.iter().take(3) {
+                    let to = f.clone();
+                    items.push((&f.name, now == Some(f.id.as_str()), Rc::new(move |c: &mut Config| c.bar.files = Some(to.clone()))));
+                }
+                l.pick(tr("File manager"), tr("One button for it and Explorer; folders open there"), &items);
+            }
             l.toggle(tr("Middle-click to close an app"), tr("Closes all its windows instead of opening a new one"), cfg.bar.middle_click_closes, |c| c.bar.middle_click_closes ^= true);
             if let Some(q) = l.row(tr("App icon size"), "", 250.0) {
                 let size = cfg.bar.icon_size;

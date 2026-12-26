@@ -12,6 +12,11 @@ pub enum Kind {
     Sound,
     /// What is packed inside.
     Archive,
+    /// A presentation.
+    Slides,
+    /// Columns written as text.
+    Table,
+    Markdown,
     Text,
     /// Whatever Windows or an installed program can show of it.
     Other,
@@ -28,11 +33,7 @@ const ARCHIVES: &[&str] = &["zip", "7z", "rar", "tar", "tgz", "gz", "bz2", "xz",
 /// Text, whatever its first bytes look like and whatever program feels responsible.
 const TEXTS: &[&str] = &[
     "txt",
-    "md",
-    "markdown",
     "log",
-    "csv",
-    "tsv",
     "json",
     "jsonc",
     "json5",
@@ -145,6 +146,9 @@ pub fn kind(path: &str, folder: bool, head: &[u8]) -> Kind {
         _ if has(VIDEOS) => Kind::Video,
         _ if has(SOUNDS) => Kind::Sound,
         _ if has(ARCHIVES) => Kind::Archive,
+        _ if has(&["pptx", "pptm", "ppsx", "ppsm", "potx"]) => Kind::Slides,
+        _ if has(&["csv", "tsv", "tab"]) => Kind::Table,
+        _ if has(&["md", "markdown", "mdown", "mkd"]) => Kind::Markdown,
         _ if has(TEXTS) => Kind::Text,
         _ => Kind::Other,
     }
@@ -217,6 +221,8 @@ pub enum Ask {
     Toggle(String),
     /// Show this instead of what is shown. Nothing happens if nothing is.
     Switch(String),
+    /// Take the keyboard.
+    Focus,
     Close,
 }
 impl Ask {
@@ -228,6 +234,7 @@ impl Ask {
         match what.trim() {
             "Toggle" => full().map(Ask::Toggle),
             "Switch" => full().map(Ask::Switch),
+            "Focus" => Some(Ask::Focus),
             "Close" => Some(Ask::Close),
             _ => None,
         }
@@ -236,6 +243,7 @@ impl Ask {
         match self {
             Ask::Toggle(p) => format!("Toggle|{p}"),
             Ask::Switch(p) => format!("Switch|{p}"),
+            Ask::Focus => "Focus".into(),
             Ask::Close => "Close".into(),
         }
     }
@@ -360,6 +368,7 @@ mod tests {
         let k = |p: &str, h: &[u8]| kind(p, false, h);
         assert_eq!(kind(r"C:\a.png", true, b""), Kind::Folder);
         assert_eq!([k(r"C:\A.JPG", b""), k(r"C:\a.svg", b"<svg"), k(r"C:\a.pdf", b""), k(r"C:\a", b"%PDF-1.7")], [Kind::Picture, Kind::Vector, Kind::Pdf, Kind::Pdf]);
+        assert_eq!([k(r"C:\a.PPTX", b"PK"), k(r"C:\a.csv", b""), k(r"C:\README.md", b"")], [Kind::Slides, Kind::Table, Kind::Markdown]);
         assert_eq!([k(r"C:\a.mkv", b""), k(r"C:\a.flac", b""), k(r"C:\a.tar.gz", b"")], [Kind::Video, Kind::Sound, Kind::Archive]);
         assert_eq!(
             [k(r"C:\x.y\Dockerfile", b""), k(r"C:\.htaccess", b""), k(r"C:\a.docx", b"PK"), k(r"C:\a.ts", b"import x"), k(r"C:\a.ts", &[0x47, 0x40, 0, 0x10])],
@@ -394,7 +403,7 @@ mod tests {
         for bad in ["", "Toggle", "Toggle|", "Toggle|a.txt", "Open|C:\\a", "Toggle|http://a", "Toggle|C:"] {
             assert_eq!(Ask::read(bad), None, "{bad}");
         }
-        for a in [Ask::Toggle("C:\\a".into()), Ask::Switch("D:\\".into()), Ask::Close] {
+        for a in [Ask::Toggle("C:\\a".into()), Ask::Switch("D:\\".into()), Ask::Focus, Ask::Close] {
             assert_eq!(Ask::read(&a.line()), Some(a));
         }
         assert!(same("c:\\A\\", "C:/a") && !same("C:\\a", "C:\\b"));

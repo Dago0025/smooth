@@ -194,6 +194,8 @@ pub struct Bar {
     pub start_pins: Option<Vec<String>>,
     /// Groups of apps in Start, before the pins.
     pub start_folders: Vec<Folder>,
+    /// What shows folders instead of Explorer, if anything does.
+    pub files: Option<FileManager>,
     /// Persistent notification icon identities, in the order they were pinned.
     pub tray_pins: Vec<String>,
 }
@@ -204,6 +206,16 @@ pub struct Folder {
     pub name: String,
     /// App ids.
     pub apps: Vec<String>,
+}
+
+/// An app that stands for Explorer: both share one button, and folders open there.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileManager {
+    pub id: String,
+    pub name: String,
+    /// Its file; empty if it is not known.
+    pub program: String,
 }
 
 impl Bar {
@@ -359,6 +371,7 @@ impl Default for Bar {
             icons: BTreeMap::new(),
             start_pins: None,
             start_folders: vec![],
+            files: None,
             tray_pins: vec![],
         }
     }
@@ -517,6 +530,7 @@ mod tests {
         c.bar.icons.insert("app".into(), "C:\\x.png".into());
         c.weather.town = Some(Town { name: "Łódź".into(), region: "PL".into(), lat: 51.7, lon: 19.4 });
         c.bar.pins = Some(vec!["a".into()]);
+        c.bar.files = Some(FileManager { id: "Arke".into(), name: "Arke".into(), program: r"C:\arke.exe".into() });
         c.bar.start_folders = vec![Folder { name: "Lavoro".into(), apps: vec!["a".into(), "b".into()] }, Folder::default()];
         c.feeds.google.insert("me@example.com".into(), false);
         c.feeds.new_events = "me@example.com".into();

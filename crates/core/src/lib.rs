@@ -12,16 +12,20 @@ pub mod i18n;
 pub mod ics;
 pub mod layout;
 pub mod look;
+pub mod markdown;
 pub mod quickadd;
 pub mod release;
 pub mod removal;
 pub mod search;
+pub mod slides;
 pub mod stash;
 pub mod store;
+pub mod table;
 pub mod tasks;
 pub mod toast;
 pub mod tray_menu;
 pub mod usage;
+pub mod zip;
 
 pub use smooth_shapes::{color, geom, rect, Rect};
 

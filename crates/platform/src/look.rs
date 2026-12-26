@@ -68,6 +68,62 @@ pub fn is_explorer(owner: isize) -> bool {
 /// own; Explorer may take a moment.
 pub fn selected(owner: isize) -> Option<String> {
     unsafe {
+        let view = files_of(owner)?;
+        let items: IShellItemArray = view.Items(SVGIO_SELECTION).ok()?;
+        // Of several, the one with the frame.
+        let mut paths = (0..items.GetCount().ok()?.min(500)).filter_map(|i| path_of(&items.GetItemAt(i).ok()?));
+        let first = paths.next()?;
+        let framed = view.GetFocusedItem().ok().and_then(|i| nth(&view, i));
+        Some(framed.filter(|f| *f == first || paths.any(|p| p == *f)).unwrap_or(first))
+    }
+}
+/// Select the file that comes `by` places after `path` in a window of Explorer, in the order it has there. `None` if `path`
+/// is not the one with the frame; nothing inside if there is no further one.
+pub fn step(owner: isize, path: &str, by: i32) -> Option<Option<String>> {
+    unsafe {
+        let view = files_of(owner)?;
+        let mut i = view.GetFocusedItem().ok()?;
+        if !smooth_core::look::same(&nth(&view, i)?, path) {
+            return None;
+        }
+        let n = view.ItemCount(SVGIO_ALLVIEW).ok()?;
+        loop {
+            i += by;
+            if i < 0 || i >= n {
+                return Some(None);
+            }
+            // What is no file, like the bin on the desktop, is passed over.
+            if let Some(p) = nth(&view, i) {
+                view.SelectItem(i, (SVSI_SELECT.0 | SVSI_DESELECTOTHERS.0 | SVSI_ENSUREVISIBLE.0 | SVSI_FOCUSED.0) as u32).ok()?;
+                return Some(Some(p));
+            }
+        }
+    }
+}
+/// The file `by` places further in the same folder, by name.
+pub fn neighbour(path: &str, by: i32) -> Option<String> {
+    let p = std::path::Path::new(path);
+    let (dir, name) = (p.parent()?, p.file_name()?.to_string_lossy());
+    let (all, _) = folder(&dir.to_string_lossy(), usize::MAX).ok()?;
+    let i = all.iter().position(|i| i.name.eq_ignore_ascii_case(&name))?;
+    let to = all.get(usize::try_from(i as i64 + by as i64).ok()?)?;
+    Some(dir.join(&to.name).to_string_lossy().into_owned())
+}
+fn path_of(i: &IShellItem) -> Option<String> {
+    unsafe { i.GetDisplayName(SIGDN_FILESYSPATH).ok().map(take) }
+}
+fn nth(view: &IFolderView, i: i32) -> Option<String> {
+    unsafe {
+        let folder: IShellFolder = view.GetFolder().ok()?;
+        let child = view.Item(i).ok()?;
+        let item: Option<IShellItem> = SHCreateItemWithParent(None, &folder, child).ok();
+        CoTaskMemFree(Some(child as _));
+        path_of(&item?)
+    }
+}
+/// What shows the files in a window of Explorer.
+fn files_of(owner: isize) -> Option<IFolderView> {
+    unsafe {
         let all: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).ok()?;
         let view = if is_desktop(&class(hwnd(owner))) {
             let (desktop, none, mut h) = (VARIANT::from(CSIDL_DESKTOP as i32), VARIANT::default(), 0);
@@ -86,21 +142,7 @@ pub fn selected(owner: isize) -> Option<String> {
             }
             found?
         };
-        let view: IFolderView = view.cast().ok()?;
-        let items: IShellItemArray = view.Items(SVGIO_SELECTION).ok()?;
-        // Of several, the one with the frame.
-        let of = |i: IShellItem| i.GetDisplayName(SIGDN_FILESYSPATH).ok().map(take);
-        let mut paths = (0..items.GetCount().ok()?.min(500)).filter_map(|i| of(items.GetItemAt(i).ok()?));
-        let first = paths.next()?;
-        let with_frame = || -> Option<String> {
-            let folder: IShellFolder = view.GetFolder().ok()?;
-            let child = view.Item(view.GetFocusedItem().ok()?).ok()?;
-            let item: Option<IShellItem> = SHCreateItemWithParent(None, &folder, child).ok();
-            CoTaskMemFree(Some(child as _));
-            of(item?)
-        };
-        let framed = with_frame();
-        Some(framed.filter(|f| *f == first || paths.any(|p| p == *f)).unwrap_or(first))
+        view.cast().ok()
     }
 }
 /// The window of a tab, and what shows its files.

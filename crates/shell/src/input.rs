@@ -575,8 +575,13 @@ impl App {
     fn drop_app(&mut self, n: usize, _id: &str) {
         let _ = self.screens[n].with(&self.st, self.motion, Slot::Bar(Island::Apps), |_, s| s.page.held = None);
         self.dirty |= topic::APPS;
-        let pins: Vec<String> = self.st.order.iter().filter(|o| self.st.pins().contains(o)).cloned().collect();
-        if pins != self.st.pins() {
+        let were = self.st.pins();
+        let mut pins: Vec<String> = self.st.order.iter().filter(|o| were.contains(o)).cloned().collect();
+        if pins != were {
+            // The pin of Explorer stays one, for when it is itself again.
+            if self.st.own_pins().iter().any(|p| smooth_core::tasks::button(p, self.st.files()) != p) {
+                pins.iter_mut().filter(|p| self.st.files() == Some(p.as_str())).for_each(|p| *p = smooth_core::tasks::EXPLORER.into());
+            }
             self.set(|c| c.bar.pins = Some(pins));
         }
     }
@@ -999,6 +1004,7 @@ impl App {
                 self.volume_shown();
             }
             Key::Look => crate::look::want(crate::look::Want::Space),
+            Key::LookIn => crate::look::want(crate::look::Want::In),
             Key::LookAway => crate::look::want(crate::look::Want::Away),
             Key::Switch(back) => {
                 if self.st.switch.is_empty() {

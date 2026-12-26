@@ -2,7 +2,9 @@
 mod acts;
 mod app;
 mod clips;
+mod deck;
 mod drop;
+mod files;
 mod google;
 mod guard;
 mod icons;

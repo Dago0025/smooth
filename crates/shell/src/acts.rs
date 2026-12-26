@@ -62,15 +62,16 @@ impl App {
             Act::Admin(id) => self.launch(id, true),
             Act::NewWindow(id) => self.launch(id, false),
             Act::Pin(id) => {
-                let mut v = self.st.pins().to_vec();
+                let mut v = self.st.own_pins().to_vec();
                 if !v.contains(&id) {
                     v.push(id);
                 }
                 self.set(|c| c.bar.pins = Some(v));
             }
             Act::Unpin(id) => {
-                let mut v = self.st.pins().to_vec();
-                v.retain(|p| *p != id);
+                let mut v = self.st.own_pins().to_vec();
+                // The button of a file manager may stand for the pin of Explorer.
+                v.retain(|p| smooth_core::tasks::button(p, self.st.files()) != id);
                 self.set(|c| c.bar.pins = Some(v));
             }
             Act::StartPin(id, on) => {
@@ -157,7 +158,9 @@ impl App {
                 }
             }
             Act::EndTask(id) => {
-                let mut pids: Vec<u32> = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd) == Some(&id)).map(|w| w.pid).collect();
+                // Windows of Explorer may be under the button of another file manager. It is also the desktop, so it stays.
+                let desktop = |exe: &str| self.st.files() == Some(&id) && exe.to_lowercase().ends_with("\\explorer.exe");
+                let mut pids: Vec<u32> = self.st.wins.iter().filter(|w| self.st.owner.get(&w.hwnd) == Some(&id)).filter(|w| !desktop(&w.exe)).map(|w| w.pid).collect();
                 pids.sort_unstable();
                 pids.dedup();
                 let failed = pids.into_iter().filter(|p| !wins::end_task(*p)).count();
@@ -410,18 +413,20 @@ impl App {
                 self.expect();
                 self.close(false);
                 let shot = u.starts_with("ms-screenclip:");
+                let files = self.st.cfg.bar.files.clone();
                 util::thread("open", move || {
                     if shot {
                         // Our own panel should not be in the picture.
                         std::thread::sleep(Duration::from_millis(350));
                     }
-                    util::open(&u);
+                    crate::files::open(&u, files.as_ref());
                 });
             }
             Act::Reveal(p) => {
                 self.expect();
                 self.close(false);
-                util::thread("open", move || util::reveal(&p));
+                let files = self.st.cfg.bar.files.clone();
+                util::thread("open", move || crate::files::reveal(&p, files.as_ref()));
             }
             Act::Copy(t) => {
                 if self.copy(&t) {
