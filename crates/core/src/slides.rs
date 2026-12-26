@@ -1,6 +1,7 @@
 //! The slides of a PowerPoint document (`.pptx`), as far as a look at them needs: what lies where, in which colours, with
 //! which words. Numbers are pixels at 96 dpi. What this does not know it leaves out or shows as a box; it never fails
 //! because of it.
+use crate::charts::{self, Paint};
 use crate::color::{rgb, Color};
 use crate::geom::Rect;
 use crate::rect;
@@ -223,6 +224,20 @@ fn plain(n: N) -> Option<Color> {
     })
 }
 
+/// Office mixes these two by the amount of light, not by the numbers of the colour.
+fn by_light(c: Color, f: impl Fn(f32) -> f32) -> Color {
+    let one = |v: f32| {
+        let l = if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) };
+        let l = f(l).clamp(0.0, 1.0);
+        if l <= 0.003_130_8 {
+            l * 12.92
+        } else {
+            1.055 * l.powf(1.0 / 2.4) - 0.055
+        }
+    };
+    Color { r: one(c.r), g: one(c.g), b: one(c.b), a: c.a }
+}
+
 /// Everything a slide takes its looks from, the nearest first.
 struct Look<'a> {
     theme: &'a Theme,
@@ -263,8 +278,8 @@ impl<'a> Look<'a> {
                 "lumMod" => Color::from_hsl(h, s, (l * v).clamp(0.0, 1.0)).alpha(a),
                 "lumOff" => Color::from_hsl(h, s, (l + v).clamp(0.0, 1.0)).alpha(a),
                 "satMod" => Color::from_hsl(h, (s * v).clamp(0.0, 1.0), l).alpha(a),
-                "shade" => c.mix(Color::BLACK.alpha(a), 1.0 - v.clamp(0.0, 1.0)),
-                "tint" => c.mix(Color::WHITE.alpha(a), 1.0 - v.clamp(0.0, 1.0)),
+                "shade" => by_light(c, |x| x * v),
+                "tint" => by_light(c, |x| 1.0 - (1.0 - x) * v),
                 "alpha" => c.alpha(v.clamp(0.0, 1.0)),
                 _ => c,
             };
@@ -419,8 +434,8 @@ fn tree<'a>(z: &Zip, look: &Look<'a>, part: &Part, t: N<'a>, s: Scale, below: bo
                 let data = path(n, &["graphic", "graphicData"]);
                 if let Some(t) = data.and_then(|d| child(d, "tbl")) {
                     table(look, part, t, r, s, out);
-                } else if !diagram(z, look, part, r, data, depth, out) {
-                    // A chart, or something else with a program of its own.
+                } else if !diagram(z, look, part, r, data, depth, out) && !chart(z, look, part, r, data, out) {
+                    // Something with a program of its own.
                     let line = look.color_named("tx1").unwrap_or(Color::BLACK).alpha(0.25);
                     out.push(Shape { r, line: Some((line, 1.0)), fill: Fill::Flat(line.alpha(0.05)), ..Default::default() });
                 }
@@ -436,6 +451,18 @@ fn tree<'a>(z: &Zip, look: &Look<'a>, part: &Part, t: N<'a>, s: Scale, below: bo
             _ => {}
         }
     }
+}
+fn chart(z: &Zip, look: &Look, part: &Part, r: Rect, data: Option<N>, out: &mut Vec<Shape>) -> bool {
+    let name = data.and_then(|d| part.at(link(child(d, "chart")?, "id")?));
+    let Some(text) = name.and_then(|n| z.text(n)) else { return false };
+    let Ok(d) = Document::parse(&text) else { return false };
+    let color = |n: N| look.fill_color(n);
+    let accents = [1, 2, 3, 4, 5, 6].map(|i| look.color_named(&format!("accent{i}")).unwrap_or(rgb(0x4472c4)));
+    let paint = Paint { color: &color, accents, text: look.color_named("tx1").unwrap_or(Color::BLACK), font: look.theme.minor.clone() };
+    let v = charts::draw(d.root_element(), r, &paint);
+    let some = !v.is_empty();
+    out.extend(v);
+    some
 }
 /// SmartArt comes with a drawing of itself.
 fn diagram(z: &Zip, look: &Look, part: &Part, r: Rect, data: Option<N>, depth: usize, out: &mut Vec<Shape>) -> bool {
@@ -703,7 +730,7 @@ fn table(look: &Look, part: &Part, t: N, r: Rect, s: Scale, out: &mut Vec<Shape>
                 let head = styled && first && i == 0;
                 let fill = pr.and_then(|p| look.fill(p, None, part)).unwrap_or(match () {
                     _ if head => Fill::Flat(accent),
-                    _ if styled && bands && (i + first as usize) % 2 == 0 => Fill::Flat(accent.mix(Color::WHITE, 0.75)),
+                    _ if styled && bands && (i + first as usize).is_multiple_of(2) => Fill::Flat(accent.mix(Color::WHITE, 0.75)),
                     _ if styled => Fill::Flat(accent.mix(Color::WHITE, 0.88)),
                     _ => Fill::None,
                 });
@@ -982,6 +1009,11 @@ mod tests {
         assert_eq!(s.len(), 4);
         assert_eq!((s[1].r, &s[1].fill), (rect(0.0, 0.0, 200.0, 50.0), &Fill::Flat(rgb(0xff0000))));
         assert_eq!(s[3].r, rect(100.0, 50.0, 100.0, 50.0));
+    }
+    #[test]
+    fn half_the_light() {
+        assert_eq!(by_light(Color::BLACK, |x| 1.0 - (1.0 - x) * 0.75).hex(), "#898989");
+        assert_eq!(by_light(rgb(0x3366cc), |x| x).hex(), "#3366cc");
     }
     #[test]
     fn no_deck() {

@@ -154,7 +154,7 @@ Explorer the selection moves along, in the order it has there; otherwise the fil
 
 Presentations are read by `core/slides.rs` from the packed XML and painted by `shell/deck.rs`, so they look the same whether PowerPoint is there or not, and a
 slide is there at once. It knows what most slides are made of: layouts, masters, colours of the design, text, pictures, simple shapes, tables, SmartArt
-by the drawing that comes with it. A chart is an empty box. Three small crates came with this and Markdown: `miniz_oxide`, `roxmltree`, `pulldown-cmark`.
+by the drawing that comes with it. Charts are drawn anew from their numbers by `core/charts.rs`, so they say the same but look simpler. Three small crates came with this and Markdown: `miniz_oxide`, `roxmltree`, `pulldown-cmark`.
 
 Text and other programs' previews are windows inside the preview; everything else is painted. SVG is drawn by Direct2D, which knows no text and no style sheets in it.
 

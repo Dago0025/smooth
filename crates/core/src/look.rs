@@ -317,6 +317,12 @@ pub fn svg_size(s: &str) -> Option<(f32, f32)> {
     })
 }
 
+/// The same for what has no shape of its own, such as text: each side by itself.
+pub fn room(w: f32, h: f32, bar: f32, room: (f32, f32)) -> (f32, f32) {
+    let max = ((room.0 * 0.82).floor(), (room.1 * 0.86).floor() - bar);
+    fit(w.min(max.0), h.min(max.1), bar, room)
+}
+
 /// Where a picture is and how large, after turning the wheel at a point.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Zoom {
@@ -425,6 +431,7 @@ mod tests {
         let (w, h) = fit(6000.0, 4000.0, 44.0, room);
         assert!(w <= 1575.0 && h <= 895.0 && ((w / (h - 44.0)) - 1.5).abs() < 0.01);
         assert_eq!(fit(16.0, 16.0, 44.0, room), (420.0, 284.0));
+        assert_eq!(super::room(860.0, 5000.0, 44.0, room), (860.0, 894.0), "text stays as wide as it is");
         let small = fit(5000.0, 10.0, 44.0, (300.0, 200.0));
         assert!(small.0 <= 300.0 && small.1 <= 200.0);
     }

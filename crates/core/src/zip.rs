@@ -108,7 +108,8 @@ pub(crate) mod tests {
             let mut c = b.clone();
             c[n] ^= 0xff;
             if let Some(z) = Zip::open(&c) {
-                (z.read("a.txt"), z.read("b"));
+                z.read("a.txt");
+                z.read("b");
             }
         }
     }

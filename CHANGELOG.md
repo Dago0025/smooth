@@ -9,7 +9,7 @@ those who use Smooth: what they will notice, in plain words.
 
 - The preview goes through a folder: ‹ and › at its top show the file before and the next one. Press Tab, or click into a folder, and the arrow keys do
   the same in the preview itself; Enter looks into what is chosen there, Backspace goes back to the folder.
-- Presentations of PowerPoint are shown as slides, with all of them in a strip at the side. PowerPoint is not needed for it. Charts are shown as an empty box.
+- Presentations of PowerPoint are shown as slides, with all of them in a strip at the side. PowerPoint is not needed for it.
 - CSV and TSV files are shown as a table. A click on the name of a column sorts by it.
 - Markdown is shown with its headings, lists, tables and code.
 - A file manager of your choice can stand for Explorer: both share one button on the bar, and folders open there. Choose it under *Settings → Bar*, or
