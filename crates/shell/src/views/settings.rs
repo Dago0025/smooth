@@ -407,6 +407,7 @@ fn rows(l: &mut List, p: Page) {
             }
             l.pick(tr("Units"), "", picks!(cfg.weather.units, weather.units; "°C" => Units::Celsius, "°F" => Units::Fahrenheit));
             google(l);
+            tasks(l);
             l.section(tr("Other calendars"));
             for (i, u) in cfg.feeds.calendars.iter().enumerate() {
                 let f = st.feeds.get(u);
@@ -458,6 +459,25 @@ fn rows(l: &mut List, p: Page) {
             l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
         }
     }
+}
+
+/// The tasks Google Calendar shows, by way of a script of the user's own.
+fn tasks(l: &mut List) {
+    let now = &l.ui.st.tasks_of_google;
+    l.section(tr("Tasks of Google Calendar"));
+    if now.linked {
+        let open = now.list.iter().filter(|t| !t.done).count() as u64;
+        let about = match &now.problem {
+            Some(e) => format!("{}: {e}", tr("Cannot be read")),
+            None if !now.known => tr("Loading…").into(),
+            None => plural(open, "open task", "open tasks", ["otwarte zadanie", "otwarte zadania", "otwartych zadań"]),
+        };
+        return l.button(tr("Connected"), &about, tr("Remove"), Act::TasksForget);
+    }
+    l.note(tr("A small script in your account hands them over: 1. copy it, open Apps Script and paste it in place of what is there; 2. next to Services press + and add “Tasks API”; 3. Deploy, New deployment, type Web app, execute as Me, access Anyone; 4. put the address it gives you here. Whoever has that address can read, tick off and add your tasks, so keep it to yourself."));
+    l.button(tr("The script"), tr("You can read what it does"), tr("Copy"), Act::TasksScript);
+    l.button("Google Apps Script", tr("Opens a new project in the browser"), tr("Open"), Act::Url(smooth_core::google_tasks::CREATE.into()));
+    l.field(tr("Address of the script"), tr("Kept encrypted on this PC"), Field::TasksScript, "https://script.google.com/…/exec");
 }
 
 /// Signing in to Google, what is shown, and where new events go.

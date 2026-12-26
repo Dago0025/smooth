@@ -89,6 +89,32 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.tab = Tab::Todo;
             What::Home
         }
+        "tasks" | "tasks-day" => {
+            use smooth_core::google_tasks::{Task, Tasks};
+            let day = st.day;
+            let t = |id: &str, title: &str, due: Option<i64>, done| Task {
+                id: id.into(),
+                title: title.into(),
+                due: due.map(|n| day.add(n)),
+                done,
+                link: "https://tasks.google.com/".into(),
+                ..Default::default()
+            };
+            let list = vec![
+                t("a", "Send the quote to the printer", Some(-2), false),
+                t("b", "Water the plants", Some(0), false),
+                t("c", "Sort the photos", None, false),
+                t("d", "Book train tickets", Some(0), true),
+                t("e", "Renew the domain", Some(2), false),
+            ];
+            st.tasks_of_google = Tasks { linked: true, known: true, list, problem: None };
+            st.todos.clear();
+            st.tab = Tab::Todo;
+            if name == "tasks-day" {
+                st.day = day.add(2);
+            }
+            What::Home
+        }
         "busy" | "busy-whole" => {
             st.whole_day = name.ends_with("whole");
             let day = st.day;
@@ -651,7 +677,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         st.stash.push(k, utc - t, None);
     }
     st.stash.items[1].pinned = true;
-    st.todos = [("Send the invoice", false), ("Water the plants", false), ("Book train tickets", true)].iter().map(|t| Todo { text: t.0.into(), done: t.1, day }).collect();
+    st.todos = [("Send the invoice", false), ("Water the plants", false), ("Book train tickets", true)].iter().map(|t| Todo { text: t.0.into(), done: t.1, day, key: String::new() }).collect();
     let ev = |t: &str, place: &str, d: i64, m: i64, len: i64| Event { title: t.into(), place: place.into(), start: day.add(d).at(m), end: day.add(d).at(m + len), ..Default::default() };
     st.events = vec![ev("Design review", "Small room", 0, 990, 45), ev("Dinner with Ola", "", 0, 1140, 90), ev("Dentist", "", 2, 600, 30), ev("Release day", "", 4, 540, 60)];
     st.google = google(true);

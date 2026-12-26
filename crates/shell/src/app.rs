@@ -69,6 +69,7 @@ pub enum Tick {
     Weather,
     Calendars,
     Google,
+    Tasks,
     Github,
     Limits,
     Agents,
@@ -161,6 +162,7 @@ pub struct App {
     google_events: Vec<smooth_core::ics::Event>,
     calendars_at: Option<Instant>,
     google_at: Option<Instant>,
+    tasks_at: Option<Instant>,
     lister: wins::Lister,
     walls: HashMap<isize, Rc<Bitmap>>,
     /// How full each limit was at the last look: account, limit, length.
@@ -277,6 +279,7 @@ impl App {
             google_events: vec![],
             calendars_at: None,
             google_at: None,
+            tasks_at: None,
             lister: wins::Lister::default(),
             walls: HashMap::new(),
             used_up: HashMap::new(),
@@ -335,6 +338,7 @@ impl App {
         for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Google, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
         }
+        crate::tasks::start(&a.link);
         a.arrived();
         if !a.st.cfg.general.welcomed && !run.hands_off {
             a.open(What::Welcome(0), None, None);
@@ -522,6 +526,9 @@ impl App {
             Tick::Minute => {
                 self.st.now = util::local_now();
                 self.st.whole_day = false;
+                if self.tasks_at.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
+                    self.later(Tick::Tasks, 0);
+                }
                 if !self.st.cfg.feeds.calendars.is_empty() && self.calendars_at.is_none_or(|t| t.elapsed() > Duration::from_secs(180)) {
                     self.later(Tick::Calendars, 0);
                 }
@@ -639,6 +646,26 @@ impl App {
                     self.after(Tick::Google, 10 * 60_000);
                 }
             }
+            Tick::Tasks if self.st.tasks_of_google.linked => {
+                self.tasks_at = Some(Instant::now());
+                let today = self.st.today();
+                // What was written down here goes there first.
+                let mut mine: Vec<_> = self.st.todos.iter_mut().filter(|t| !t.done).collect();
+                for t in mine.iter_mut().filter(|t| t.key.is_empty()) {
+                    t.key = util::random().map_or(String::new(), |b| smooth_core::google::base64(&b[..12]));
+                }
+                let mine: Vec<_> = mine.into_iter().map(|t| t.clone()).collect();
+                if mine.is_empty() {
+                    crate::tasks::look(&self.link);
+                } else {
+                    // The names they go by must outlive a restart.
+                    self.unsaved.todos = true;
+                    self.save();
+                    crate::tasks::add(&self.link, mine, today);
+                }
+                self.after(Tick::Tasks, 10 * 60_000);
+            }
+            Tick::Tasks => {}
             Tick::Github => {
                 if !self.st.cfg.feeds.github.is_empty() {
                     jobs::github(&self.link, &self.st.cfg.feeds.github);
@@ -728,7 +755,7 @@ impl App {
             Ev::Resumed => {
                 self.after(Tick::Display, 800);
                 self.after(Tick::Minute, 0);
-                for t in [Tick::Weather, Tick::Calendars, Tick::Google, Tick::Github] {
+                for t in [Tick::Weather, Tick::Calendars, Tick::Google, Tick::Tasks, Tick::Github] {
                     self.later(t, 8000);
                 }
                 let _ = self.to.net.send(net::Cmd::Refresh);
@@ -1035,6 +1062,7 @@ impl App {
                 self.all_events();
             }
             Msg::Google(n) => self.google(n),
+            Msg::Tasks(n) => self.tasks(n),
             Msg::Github(v) => {
                 st.github = v;
                 self.dirty |= topic::GITHUB;
@@ -1296,6 +1324,37 @@ impl App {
         v.sort_by_key(|e| e.start);
         self.st.events = v;
         self.dirty |= topic::AGENDA;
+    }
+    fn tasks(&mut self, n: crate::tasks::News) {
+        use crate::tasks::News;
+        let now = &mut self.st.tasks_of_google;
+        self.dirty |= topic::LISTS | topic::AGENDA | topic::VIEW;
+        match n {
+            News::Known(linked, old) => {
+                (now.linked, now.known, now.list) = (linked, old.is_some(), old.unwrap_or_default());
+                if linked {
+                    self.after(Tick::Tasks, 0);
+                }
+            }
+            // Given up while the answer was on its way.
+            _ if !now.linked => {}
+            News::Now(list, arrived) => {
+                (now.list, now.known, now.problem) = (list, true, None);
+                if !arrived.is_empty() {
+                    self.st.todos.retain(|t| !arrived.contains(&t.key));
+                    self.unsaved.todos = true;
+                    self.after(Tick::Save, 0);
+                }
+            }
+            News::Failed(e, waiting) => {
+                now.problem = Some(e.clone());
+                if waiting {
+                    self.say(tr("That did not work"), &e);
+                }
+                // Also shows again what could not be ticked off.
+                self.later(Tick::Tasks, 120_000);
+            }
+        }
     }
     fn google(&mut self, n: crate::google::News) {
         use crate::google::News;
@@ -1716,7 +1775,7 @@ impl App {
     }
     /// Whether this is already open, in any of its variants.
     pub fn is_open(&self, w: &What, monitor: isize) -> bool {
-        self.shown.panel.as_ref().is_some_and(|p| p.monitor == monitor && (p.what == *w || matches!((&p.what, w), (What::Quick(_), What::Quick(_)))))
+        self.shown.panel.as_ref().is_some_and(|p| p.monitor == monitor && (p.what == *w || matches!((&p.what, w), (What::Quick(a), What::Quick(b)) if (*a == Quick::Power) == (*b == Quick::Power))))
     }
 
     // Things that happen to the user.

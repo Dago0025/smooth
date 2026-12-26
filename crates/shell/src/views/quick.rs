@@ -208,6 +208,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
     ui.icon_button(foot.cut_right(36.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
     ui.icon_button(foot.cut_right(36.0), g::LOCK, tr("Lock"), Act::Session(Session::Lock));
     if let Some(b) = &st.battery {
+        ui.spot(rect(foot.x - 4.0, foot.y + 2.0, 130.0, foot.h - 4.0), tr("Battery"), 12.0, Act::Open(What::Quick(Quick::Power)));
         ui.p.icon(battery_glyph(b), foot.cut_left(24.0), 18.0, c.text);
         foot.cut_left(6.0);
         let left = b.minutes.map(|m| format!(" · {}", smooth_core::date::span(m as i64 * 60))).unwrap_or_default();
@@ -289,7 +290,7 @@ fn power(ui: &mut Ui, mut a: Rect) {
         choice(ui, r, &p.name, p.active, Act::Plan(p.id));
     }
     a.cut_top(8.0);
-    ui.button(a.cut_top(36.0), None, tr("Power settings"), Kind::Normal, Act::Url("ms-settings:powersleep".into()));
+    ui.button(a.cut_top(36.0), Some(g::SETTINGS), tr("Power and battery in Windows"), Kind::Normal, Act::Url("ms-settings:powersleep".into()));
 }
 
 fn choice(ui: &mut Ui, r: Rect, label: &str, on: bool, act: Act) {

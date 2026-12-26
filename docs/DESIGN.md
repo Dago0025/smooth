@@ -274,6 +274,7 @@ In `%LOCALAPPDATA%\Smooth` (or the folder in `SMOOTH_HOME`):
 | `stash` | the pictures that were copied |
 | `taskbar.txt` | there only while the taskbar is hidden |
 | `google.bin` | the key and the permissions for Google Calendar, encrypted for this user by Windows |
+| `google-tasks.bin`, `google-tasks.json` | the address of the script with the tasks, encrypted in the same way, and their last copy |
 | `calendars` | the last copy of every calendar, for times without a network |
 | `timer.json` | there only during an update: the timer that was running |
 | `update.json` | which version ran last, and which one you have been told about |

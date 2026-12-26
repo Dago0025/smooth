@@ -142,6 +142,7 @@ else talks to the network only once you switch it on:
 | Weather | what you type to find your town, then its coordinates, to [Open-Meteo](https://open-meteo.com) |
 | GitHub activity | your public contributions page, once you enter a user name |
 | Google Calendar | the calendars and events of the accounts you connect, from and to Google |
+| Tasks of Google | your tasks, from and to the script you have put into your account |
 | Other calendars | the `.ics` addresses you add, every quarter of an hour and when the panel opens |
 | AI plan limits | the `https://` addresses you add, if any |
 
@@ -163,6 +164,13 @@ Google wants every program that reads a calendar to have a key. Make your own, o
 Smooth may then read the list of your calendars, and read and add events. The password stays with Google. The key and the permission are kept in
 `google.bin`, encrypted by Windows for your user on this computer; *Remove* takes the permission back. Events are read every ten minutes and
 when the home panel opens, from forty days ago to half a year ahead. Changing or deleting one happens in Google Calendar, a click away.
+
+## Tasks of Google Calendar
+
+The private `.ics` addresses of Google leave tasks out. A [small script](crates/core/src/google-tasks.gs) in your own account can hand them over, without a project in
+Google Cloud: *Settings → Weather and accounts → Tasks of Google Calendar* has it and says what to do. Then the to-do list is that of Google. To-dos that were
+only on this computer move there once. Google tells the day of a task but not its time. Whoever has the address of the script can read, tick off and add tasks, so Smooth
+keeps it encrypted; deleting the deployment closes it.
 
 ## Limits from anywhere
 

@@ -109,7 +109,7 @@ pub fn draw(ui: &mut Ui) {
             .map(|t| {
                 let (name, n) = match t {
                     Tab::Stash => (tr("Stash"), 0),
-                    Tab::Todo => (tr("To do"), st.todos.iter().filter(|t| !t.done).count()),
+                    Tab::Todo => (tr("To do"), st.to_do().iter().filter(|t| !t.done).count()),
                     Tab::Notes => (tr("Notifications"), st.unread()),
                 };
                 (if n > 0 { format!("{name}  {n}") } else { name.to_string() }, t == on, Act::Tab(t))
@@ -235,7 +235,7 @@ fn timer(ui: &mut Ui, r: Rect) {
 fn rows(st: &State, t: Tab) -> usize {
     match t {
         Tab::Stash => st.stash.items.len(),
-        Tab::Todo => st.todos.len(),
+        Tab::Todo => st.to_do().len(),
         Tab::Notes => st.notes.len(),
     }
 }
@@ -298,22 +298,28 @@ pub fn body(ui: &mut Ui) {
             ui.button(clear, None, tr("Clear everything"), Kind::Quiet, Act::StashClear);
         }
         Tab::Todo => {
-            for (i, t) in st.todos.iter().enumerate() {
+            for t in &st.to_do() {
                 let mut r = a.cut_top(h);
                 let hit = rect(r.x, r.y + 1.0, r.w, h - 2.0);
-                let s = ui.spot(hit, &t.text, 10.0, Act::TodoDone(i));
+                let s = ui.spot(hit, &t.title, 10.0, t.act.clone());
                 s.role = Role::Toggle(t.done);
                 r.cut_left(8.0);
                 let b = r.cut_left(20.0).center(18.0, 18.0);
-                if t.done {
-                    ui.p.fill(b, 6.0, c.accent);
-                    ui.p.icon(g::CHECK, b, 11.0, c.on_accent);
-                } else {
-                    ui.p.stroke(b, 6.0, 1.6, c.faint);
-                }
+                tick(ui, b, t.done);
                 r.cut_left(10.0);
-                ui.icon_button(r.cut_right(30.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), Act::TodoDelete(i));
-                ui.text(&t.text, r, 13.0, 400, if t.done { c.faint } else { c.text });
+                let end = r.cut_right(30.0).center(26.0, 26.0);
+                match t.own {
+                    Some(i) => drop(ui.icon_button(end, g::CLOSE, tr("Delete"), Act::TodoDelete(i))),
+                    None if !t.link.is_empty() => drop(ui.icon_button(end, g::WINDOW, tr("Open in Google"), Act::Url(t.link.clone()))),
+                    None => {}
+                }
+                if let Some(d) = t.late {
+                    let day = format!("{} {} {}", weekday_short(d.weekday()).trim_end_matches('.'), d.d, month(d.m).chars().take(3).collect::<String>().to_lowercase());
+                    let w = ui.p.measure(&day, 11.5, 400) + 4.0;
+                    ui.right(&day, r.cut_right(w), 11.5, 400, c.warn);
+                    r.cut_right(8.0);
+                }
+                ui.text(&t.title, r, 13.0, 400, if t.done { c.faint } else { c.text });
             }
         }
         Tab::Notes => {
@@ -425,11 +431,32 @@ fn calendar(ui: &mut Ui, mut a: Rect) {
     }
 }
 
+fn tick(ui: &Ui, b: Rect, done: bool) {
+    let c = ui.c;
+    if done {
+        ui.p.fill(b, 6.0, c.accent);
+        ui.p.icon(g::CHECK, b, 11.0, c.on_accent);
+    } else {
+        ui.p.stroke(b, 6.0, 1.6, c.faint);
+    }
+}
+
 fn event(ui: &mut Ui, r: Rect, e: &Entry) {
     let (st, c) = (ui.st, ui.c);
     let (Entry { title, place, own, .. }, start, end) = (e, e.start, e.end);
     let mut r = r.inset(0.0, 2.0);
     ui.p.fill(r, 11.0, c.card);
+    if let Some((id, done)) = &e.task {
+        ui.spot(r, title, 11.0, Act::TaskDone(id.clone())).role = Role::Toggle(*done);
+        r.cut_left(10.0);
+        tick(ui, r.cut_left(18.0).center(18.0, 18.0), *done);
+        r.cut_left(10.0);
+        if !e.link.is_empty() {
+            ui.icon_button(r.cut_right(32.0).center(26.0, 26.0), g::WINDOW, tr("Open in Google"), Act::Url(e.link.clone()));
+        }
+        ui.text(title, r, 13.0, 400, if *done { c.faint } else { c.text });
+        return;
+    }
     let all_day = end - start >= 86400 || minutes(start) == 0 && (own.is_some() || end > start && minutes(end) == 0);
     let past = if all_day { st.day < st.today() } else { end.max(start) < st.now };
     ui.p.fill(rect(r.x + 7.0, r.y + 8.0, 3.0, r.h - 16.0), 1.5, if past { c.faint } else { e.color.unwrap_or(c.accent) });

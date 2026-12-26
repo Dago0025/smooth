@@ -109,6 +109,8 @@ pub enum Field {
     Town,
     Github,
     Calendar,
+    /// The address of the script with the tasks of Google.
+    TasksScript,
     /// The client to sign in to Google with.
     GoogleClient,
     /// The name of the open folder in Start.
@@ -195,6 +197,10 @@ pub enum Act {
     Edit(String),
     TodoDone(usize),
     TodoDelete(usize),
+    /// Tick off a task of Google, by its id, or take that back.
+    TaskDone(String),
+    TasksScript,
+    TasksForget,
     NoteOpen(u32),
     /// Show a thread of T3 Code.
     Agent(String),
@@ -364,6 +370,19 @@ pub struct Feed {
     pub failed: u32,
 }
 
+/// One thing to do.
+#[derive(Clone)]
+pub struct ToDo {
+    pub title: String,
+    pub done: bool,
+    /// The day it was for, if that is over.
+    pub late: Option<Date>,
+    pub link: String,
+    pub act: Act,
+    /// Which to-do of this computer it is.
+    pub own: Option<usize>,
+}
+
 /// One line of a day.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Entry {
@@ -376,6 +395,8 @@ pub struct Entry {
     pub meet: String,
     /// Which of the user's own events it is.
     pub own: Option<usize>,
+    /// A task of Google: its id, and whether it is done.
+    pub task: Option<(String, bool)>,
 }
 
 pub struct State {
@@ -437,7 +458,9 @@ pub struct State {
     /// The calendars at addresses, by address.
     pub feeds: HashMap<String, Feed>,
     pub own: Vec<OwnEvent>,
+    /// To-dos of this computer. Once Google has the tasks, those that are not there yet.
     pub todos: Vec<Todo>,
+    pub tasks_of_google: smooth_core::google_tasks::Tasks,
     pub stash: Stash,
     pub screen: ScreenTime,
     pub accounts: Vec<Plan>,
@@ -525,6 +548,7 @@ impl State {
             feeds: Default::default(),
             own: vec![],
             todos: vec![],
+            tasks_of_google: Default::default(),
             stash: Default::default(),
             screen: Default::default(),
             accounts: vec![],
@@ -673,6 +697,7 @@ impl State {
                 link: e.link.clone(),
                 meet: e.meet.clone(),
                 own: None,
+                task: None,
             })
             .collect();
         v.extend(self.own.iter().enumerate().filter(|(_, e)| e.start >= a && e.start < b).map(|(i, e)| Entry {
@@ -682,12 +707,28 @@ impl State {
             own: Some(i),
             ..Default::default()
         }));
+        // Those of today are on the list of things to do.
+        let tasks = self.tasks_of_google.list.iter().filter(|t| t.due == Some(day) && (day != self.today() || !self.cfg.home.todo));
+        v.extend(tasks.map(|t| Entry { start: a, end: b, title: t.title.clone(), link: t.link.clone(), task: Some((t.id.clone(), t.done)), ..Default::default() }));
         v.sort_by(|a, b| a.start.cmp(&b.start).then(a.title.cmp(&b.title)));
         v
     }
     /// The calendar of Google that gets what is added here.
     pub fn target(&self) -> Option<&smooth_core::google::Calendar> {
         self.google.calendars.iter().find(|c| c.writable && c.id == self.cfg.feeds.new_events)
+    }
+    /// The list of things to do. Whether it is on this computer or with Google makes no difference.
+    pub fn to_do(&self) -> Vec<ToDo> {
+        let today = self.today();
+        let mine = self.todos.iter().enumerate().map(|(i, t)| ToDo { title: t.text.clone(), done: t.done, late: None, link: String::new(), act: Act::TodoDone(i), own: Some(i) });
+        let google = smooth_core::google_tasks::now(&self.tasks_of_google.list, today);
+        let google =
+            google.into_iter().map(|t| ToDo { title: t.title.clone(), done: t.done, late: t.due.filter(|d| *d < today && !t.done), link: t.link.clone(), act: Act::TaskDone(t.id.clone()), own: None });
+        let mut v: Vec<ToDo> = google.chain(mine).collect();
+        if self.tasks_of_google.linked {
+            v.sort_by_key(|t| t.done);
+        }
+        v
     }
     pub fn unread(&self) -> usize {
         self.notes.len()

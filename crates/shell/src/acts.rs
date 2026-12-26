@@ -242,6 +242,22 @@ impl App {
                 }
                 self.todos_changed();
             }
+            Act::TaskDone(id) => {
+                let Some(t) = self.st.tasks_of_google.list.iter_mut().find(|t| t.id == id) else { return };
+                t.done ^= true;
+                crate::tasks::tick(&self.link, t, t.done);
+                self.dirty |= topic::LISTS | topic::AGENDA;
+            }
+            Act::TasksScript => {
+                if self.copy(smooth_core::google_tasks::SCRIPT) {
+                    self.say(tr("Copied"), "Google Apps Script");
+                }
+            }
+            Act::TasksForget => {
+                crate::tasks::forget();
+                self.st.tasks_of_google = Default::default();
+                self.dirty |= topic::VIEW | topic::LISTS | topic::AGENDA;
+            }
             Act::Agent(id) => {
                 if self.st.toast.as_ref().is_some_and(|t| t.to == To::Thread(id.clone())) {
                     self.st.toast = None;
@@ -578,8 +594,9 @@ impl App {
                 let day = if f == Field::Agenda && e.day == today { self.st.day } else { e.day };
                 match (f, e.minutes) {
                     (Field::Todo, None) => {
-                        self.st.todos.push(Todo { text: e.title, done: false, day });
+                        self.st.todos.push(Todo { text: e.title, done: false, day, key: String::new() });
                         self.todos_changed();
+                        self.after(Tick::Tasks, 0);
                     }
                     (_, m) if self.st.target().is_some() => {
                         let to = self.st.target().cloned().unwrap_or_default();
@@ -628,6 +645,18 @@ impl App {
                     clear(self);
                     // Another one can follow right away.
                     self.set(|c| c.feeds.calendars.extend(urls));
+                }
+            }
+            Field::TasksScript => {
+                if text.is_empty() {
+                } else if crate::tasks::introduce(&text) {
+                    clear(self);
+                    self.set_field(None);
+                    self.st.tasks_of_google.linked = true;
+                    self.after(Tick::Tasks, 0);
+                    self.dirty |= topic::VIEW;
+                } else {
+                    self.say(tr("That is not the address"), tr("It begins with https://script.google.com/ and ends with /exec"));
                 }
             }
             Field::GoogleClient => {

@@ -53,6 +53,7 @@ pub enum Msg {
     Towns(Vec<Town>),
     Calendar(Fetched),
     Google(crate::google::News),
+    Tasks(crate::tasks::News),
     Github(Vec<(Date, u8, u32)>),
     Limits(Vec<Plan>, Found),
     Release(crate::update::Answer),
