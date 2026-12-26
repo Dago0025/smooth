@@ -340,8 +340,17 @@ fn rows(l: &mut List, p: Page) {
                 cfg.general.clips_key,
                 |c| c.general.clips_key ^= true,
             );
+            l.toggle(tr("Space bar"), tr("Shows what is in the selected file, on the desktop and in Explorer"), cfg.general.look, |c| c.general.look ^= true);
+            if cfg.general.look {
+                let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or("smooth.exe".into());
+                let (program, switch) = smooth_core::look::for_arke(&exe);
+                l.section(tr("The same preview in Arke"));
+                l.button(tr("Preview program for Quick Look"), tr("Paste this into the setting of that name in Arke"), tr("Copy"), Act::Copy(program));
+                l.button(tr("Message on selection change"), tr("And this into the one below, so that it follows the selection"), tr("Copy"), Act::Copy(switch));
+            }
             l.section(tr("All shortcuts"));
             for (k, t) in [
+                (tr("Space"), tr("Look into the selected file")),
                 ("Win", tr("Start and search")),
                 ("Win + 1…9", tr("Open or switch to an app on the bar")),
                 ("Win + Shift + 1…9", tr("New window of that app")),

@@ -2,7 +2,7 @@
 //! rest of the program does, typing stays immediate.
 use crate::Post;
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering::Relaxed};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::System::Threading::*;
@@ -29,12 +29,19 @@ pub enum Key {
     VolumeUp,
     VolumeDown,
     Mute,
+    /// Space on a file, in Explorer or on the desktop.
+    Look,
+    /// Escape while the preview is open.
+    LookAway,
 }
 
 pub static WIN: AtomicBool = AtomicBool::new(false);
 pub static ALT_TAB: AtomicBool = AtomicBool::new(false);
 pub static VOLUME: AtomicBool = AtomicBool::new(false);
 pub static CLIPS: AtomicBool = AtomicBool::new(false);
+pub static LOOK: AtomicBool = AtomicBool::new(false);
+/// The window whose files the preview shows; 0 while there is none.
+pub static LOOKING: AtomicIsize = AtomicIsize::new(0);
 /// Set by the shell while the window switcher is open.
 pub static SWITCHING: AtomicBool = AtomicBool::new(false);
 static THREAD: AtomicU32 = AtomicU32::new(0);
@@ -58,13 +65,15 @@ struct Machine {
     alt: bool,
     shift: bool,
     alt_kept: bool,
+    /// When a letter was typed last. In a list of files that jumps to a name, and names have spaces.
+    typed: Option<u32>,
     down: [bool; 256],
     /// Keys whose press never got to Windows.
     eaten: [bool; 256],
 }
 impl Default for Machine {
     fn default() -> Self {
-        Self { win: false, used: false, kept: false, alt: false, shift: false, alt_kept: false, down: [false; 256], eaten: [false; 256] }
+        Self { win: false, used: false, kept: false, alt: false, shift: false, alt_kept: false, typed: None, down: [false; 256], eaten: [false; 256] }
     }
 }
 #[derive(Debug, PartialEq, Default)]
@@ -80,7 +89,13 @@ struct On {
     volume: bool,
     clips: bool,
     switching: bool,
+    /// The keyboard is in a list of files.
+    files: bool,
+    /// The preview is open, and belongs to the window with the keyboard.
+    looking: bool,
 }
+/// How long after a letter a space still belongs to the name being typed, in milliseconds.
+const NAME: u32 = 1000;
 
 /// The modifiers as Windows sees them.
 struct Held {
@@ -113,10 +128,18 @@ impl Machine {
     }
     /// A release has to go where the press went. If Windows saw one and not the other, the key
     /// would stay down for every program.
+    #[cfg(test)]
     fn step(&mut self, vk: u16, down: bool, on: &On) -> Verdict {
+        self.step_at(vk, down, 0, on)
+    }
+    fn step_at(&mut self, vk: u16, down: bool, time: u32, on: &On) -> Verdict {
         let i = vk as usize & 255;
+        let look = self.look(vk, down, time, on);
         let was = std::mem::replace(&mut self.down[i], down);
         let mut out = self.decide(vk, down, was, on);
+        if out == Verdict::default() {
+            out = look;
+        }
         if !down {
             out.swallow = std::mem::take(&mut self.eaten[i]);
         } else if !out.swallow {
@@ -125,6 +148,23 @@ impl Machine {
             self.eaten[i] = true;
         }
         out
+    }
+    /// Space and Escape for the preview, at `time` in milliseconds.
+    fn look(&mut self, vk: u16, down: bool, time: u32, on: &On) -> Verdict {
+        let v = VIRTUAL_KEY(vk);
+        let first = down && !self.down[vk as usize & 255];
+        let plain = !self.win && !self.alt && !self.shift && ![VK_LCONTROL, VK_RCONTROL].iter().any(|k| self.down[k.0 as usize]);
+        if first && plain && on.looking && v == VK_ESCAPE {
+            return Verdict { swallow: true, mask: false, key: Some(Key::LookAway) };
+        }
+        if first && plain && on.files && v == VK_SPACE && self.typed.is_none_or(|t| time.wrapping_sub(t) > NAME) {
+            // Explorer gets it too: it selects the file that only has the frame.
+            return Verdict { swallow: false, mask: false, key: Some(Key::Look) };
+        }
+        if down && plain && (v == VK_SPACE || (0x30..=0x5A).contains(&vk) || (0xBA..=0xE2).contains(&vk)) && (v != VK_SPACE || self.typed.is_some_and(|t| time.wrapping_sub(t) <= NAME)) {
+            self.typed = Some(time);
+        }
+        Verdict::default()
     }
     fn decide(&mut self, vk: u16, down: bool, was: bool, on: &On) -> Verdict {
         let v = VIRTUAL_KEY(vk);
@@ -246,7 +286,18 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             let k = &*(l.0 as *const KBDLLHOOKSTRUCT);
             if k.dwExtraInfo != OURS {
                 let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
-                let on = On { win: WIN.load(Relaxed), alt_tab: ALT_TAB.load(Relaxed), volume: VOLUME.load(Relaxed), clips: CLIPS.load(Relaxed), switching: SWITCHING.load(Relaxed) };
+                let vk = VIRTUAL_KEY(k.vkCode as u16);
+                let look = down && LOOK.load(Relaxed);
+                let on = On {
+                    win: WIN.load(Relaxed),
+                    alt_tab: ALT_TAB.load(Relaxed),
+                    volume: VOLUME.load(Relaxed),
+                    clips: CLIPS.load(Relaxed),
+                    switching: SWITCHING.load(Relaxed),
+                    // Asked only for these keys, and answered without waiting for anybody.
+                    files: look && vk == VK_SPACE && crate::look::in_files(),
+                    looking: look && vk == VK_ESCAPE && crate::look::in_front(LOOKING.load(Relaxed)),
+                };
                 let v = STATE.with_borrow_mut(|(m, post)| {
                     let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
                     let v = VIRTUAL_KEY(k.vkCode as u16);
@@ -261,7 +312,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                             p(Key::SwitchDone);
                         }
                     }
-                    let v = m.step(k.vkCode as u16, down, &on);
+                    let v = m.step_at(k.vkCode as u16, down, k.time, &on);
                     if let (Some(key), Some(p)) = (v.key, post.as_ref()) {
                         // Before the shell gets to it, so the next key already goes to the switcher.
                         if matches!(key, Key::Switch(_)) {
@@ -324,7 +375,7 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, switching: false };
+    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, switching: false, files: false, looking: false };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on)).collect()
     }
@@ -382,6 +433,35 @@ mod tests {
         assert_eq!(v[2], Verdict { swallow: false, mask: true, key: Some(Key::SwitchDone) });
     }
     #[test]
+    fn space_looks_into_a_file() {
+        const SPACE: u16 = VK_SPACE.0;
+        const ESC: u16 = VK_ESCAPE.0;
+        let files = On { files: true, ..ALL };
+        let mut m = Machine::default();
+        let v = m.step_at(SPACE, true, 5000, &files);
+        assert_eq!(v, Verdict { swallow: false, mask: false, key: Some(Key::Look) });
+        assert_eq!(m.step_at(SPACE, true, 5030, &files).key, None, "holding the key does not repeat");
+        m.step_at(SPACE, false, 5100, &files);
+        assert_eq!(m.step_at(SPACE, true, 5200, &files).key, Some(Key::Look), "the next one closes it");
+        m.step_at(SPACE, false, 5300, &files);
+        // "my file": the space belongs to the name, and so does one right after it.
+        for (t, k) in [(6000, 0x4D), (6100, 0x59), (6900, SPACE), (7700, SPACE)] {
+            assert_eq!(m.step_at(k, true, t, &files).key, None);
+            m.step_at(k, false, t + 20, &files);
+        }
+        assert_eq!(m.step_at(SPACE, true, 9000, &files).key, Some(Key::Look));
+        m.step_at(SPACE, false, 9100, &files);
+        // Ctrl+Space selects, Alt+Space opens a menu; elsewhere it is just a space.
+        m.step_at(VK_LCONTROL.0, true, 11000, &files);
+        assert_eq!(m.step_at(SPACE, true, 11100, &files).key, None);
+        assert_eq!(Machine::default().step_at(SPACE, true, 5000, &ALL), Verdict::default());
+        // Escape is taken only while the preview is there, and its release goes the same way.
+        let mut m = Machine::default();
+        assert_eq!(m.step(ESC, true, &On { looking: true, ..ALL }), Verdict { swallow: true, mask: false, key: Some(Key::LookAway) });
+        assert!(m.step(ESC, false, &ALL).swallow);
+        assert_eq!(m.step(ESC, true, &ALL), Verdict::default());
+    }
+    #[test]
     fn releases_follow_their_presses() {
         const CTRL: u16 = VK_LCONTROL.0;
         const W: u16 = 0x57;
@@ -408,7 +488,7 @@ mod tests {
     }
     #[test]
     fn everything_off_changes_nothing() {
-        let off = On { win: false, alt_tab: false, volume: false, clips: false, switching: false };
+        let off = On { win: false, alt_tab: false, volume: false, clips: false, switching: false, files: false, looking: false };
         let v = run(&mut Machine::default(), &off, &[(LWIN, true), (0x31, true), (0x56, true), (LWIN, false), (ALT, true), (TAB, true), (ALT, false), (VK_VOLUME_UP.0, true)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
     }

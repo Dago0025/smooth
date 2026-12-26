@@ -1235,6 +1235,7 @@ impl App {
             self.failed += 1;
             if self.failed == GIVE_BACK && !self.run.trial {
                 // Nothing to show, so nobody should have to do without the real one.
+                crate::look::set(false);
                 keys::stop();
                 tray::stop();
                 taskbar::give_back(Duration::ZERO);
@@ -1254,7 +1255,8 @@ impl App {
         // The list of Windows does the job when ours has nothing to show.
         let clips = g.clips_key && self.st.cfg.feeds.clipboard;
         keys::CLIPS.store(on && clips, Relaxed);
-        if on && !self.game && (g.win_key || g.alt_tab || g.media_keys || clips) {
+        crate::look::set(on && !self.game && g.look);
+        if on && !self.game && (g.win_key || g.alt_tab || g.media_keys || clips || g.look) {
             keys::start(self.link.post(Msg::Key));
         } else {
             keys::stop();
@@ -2102,7 +2104,7 @@ impl App {
         }
         let g = |c: &Config| {
             let g = &c.general;
-            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, c.bar.reserve_space, c.bar.hide)
+            (g.replace_taskbar, g.win_key, g.alt_tab, g.media_keys, g.clips_key && c.feeds.clipboard, g.look, c.bar.reserve_space, c.bar.hide)
         };
         if g(&was) != g(&now) {
             self.take_over();
@@ -2182,6 +2184,7 @@ impl App {
         self.screen_time();
         self.save();
         audio::stop_listening();
+        crate::look::set(false);
         keys::stop();
         tray::stop();
         self.screens.clear();

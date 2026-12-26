@@ -3,6 +3,19 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.5.2
+
+### New
+
+- The space bar shows what is in a file, without opening it. Select one on the desktop or in Explorer and press Space; Space again or Esc closes
+  the preview, and the arrow keys go on to the next file while it stays open.
+- It shows pictures, SVG, PDF, films and music, text and code, folders and archives; Word, Excel and other documents if a program that is installed brings
+  a preview for Explorer; and of everything else the icon, the size and the date.
+- The wheel enlarges a picture and turns the pages. The buttons at the top open the file or show it in its folder, and so does Enter once the preview has been
+  clicked.
+- Arke can use the same preview. *Settings → Shortcuts* has the two lines to paste into its settings.
+- It can be switched off under *Settings → Shortcuts*.
+
 ## 0.5.1
 
 Everything of 0.5.0, and:

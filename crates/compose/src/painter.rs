@@ -366,6 +366,14 @@ impl<'a> Painter<'a> {
             self.dc.DrawText(glyph.encode_utf16(&mut buf), &f, &r(grow), &b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
         }
     }
+    pub(crate) fn svg(&self, source: &windows::Win32::System::Com::IStream, size: (f32, f32)) -> Result<()> {
+        unsafe {
+            let dc: ID2D1DeviceContext5 = self.dc.cast()?;
+            let doc = dc.CreateSvgDocument(source, D2D_SIZE_F { width: size.0, height: size.1 })?;
+            dc.DrawSvgDocument(&doc);
+            Ok(())
+        }
+    }
     fn upload(&self, b: &Bitmap) -> Option<ID2D1Bitmap1> {
         let gen = self.gfx.generation();
         if let Some((g, x)) = b.gpu.borrow().as_ref() {

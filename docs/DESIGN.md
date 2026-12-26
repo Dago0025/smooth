@@ -125,6 +125,32 @@ lie on top without the keyboard. So whoever starts something says so (`App::expe
 not come forward, is brought to the front by us. If the keyboard has moved on in the meantime, nothing happens. If no window comes, the keyboard
 goes back to where it was before Start.
 
+## Looking into files
+
+`shell/look.rs` starts the preview, `shell/viewer.rs` is the preview, and `platform/look.rs` asks Windows about files. What kind a file is, how its text
+is read and what other programs may ask for is decided in `core/look.rs`.
+
+The preview is a process of its own, `smooth --look <file>`, and there is one at a time. It loads what other programs bring along for the preview pane of
+Explorer, and those may hang or crash. If it does not answer within one and a half seconds it is ended. When it is closed nothing of it is left.
+
+The hook asks where the keyboard is only when Space is pressed: in a list of files of Explorer or the desktop, and not where a name is being changed. A space
+right after a letter belongs to a name being typed. Explorer gets the key as well; only the Escape that closes the preview is kept from it.
+
+The preview does not take the keyboard, so the arrow keys go on choosing files in the window it belongs to. While it is open it looks there five times a
+second for what is selected. A click into the text takes the keyboard, to copy from there; other clicks do not.
+
+Other programs ask through the pipe `\\.\pipe\Smooth.Look.<SID of the user>`, one line of UTF-8 per connection:
+
+- `Toggle|<path>` shows this file; if it is the one shown, it closes.
+- `Switch|<path>` shows this one instead, if anything is shown.
+- `Close` closes.
+
+That is the form the setting *Preview program for Quick Look* of [Arke](https://github.com/Koimsurai/Arke) can send, so nothing has to be changed there. Arke does
+not hear when the preview is closed in another way than by its own space bar, and then does not send the next change of the selection. As `Toggle` with another file shows
+that file instead of closing, the next Space puts it right.
+
+Text and other programs' previews are windows inside the preview; everything else is painted. SVG is drawn by Direct2D, which knows no text and no style sheets in it.
+
 ## What was copied
 
 `core/stash.rs` keeps the list, `shell/clips.rs` does everything with it. Pictures are saved the way they were copied, each in a folder

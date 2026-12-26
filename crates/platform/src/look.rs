@@ -1,0 +1,381 @@
+//! Looking into files: which one is selected in Explorer, what Windows knows about it, its pages, what is inside, and
+//! the previews other programs bring along. Also the pipe through which other programs ask for a preview.
+use crate::image::{self, Pixels};
+use crate::util::{hwnd, id, take, text, to_local};
+use crate::Post;
+use smooth_core::look::{pipe, Ask};
+use std::io::Read;
+use windows::core::*;
+use windows::Data::Pdf::*;
+use windows::Storage::StorageFile;
+use windows::Storage::Streams::{DataReader, InMemoryRandomAccessStream};
+use windows::Win32::Foundation::*;
+use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+use windows::Win32::Storage::FileSystem::{ReadFile, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND};
+use windows::Win32::System::Com::*;
+use windows::Win32::System::Pipes::*;
+use windows::Win32::System::SystemServices::SFGAO_FOLDER;
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Shell::PropertiesSystem::{IInitializeWithFile, IInitializeWithStream};
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::*;
+
+// Which file.
+
+fn class(h: HWND) -> String {
+    let mut b = [0u16; 64];
+    let n = unsafe { GetClassNameW(h, &mut b) };
+    String::from_utf16_lossy(&b[..n.max(0) as usize])
+}
+fn is_desktop(class: &str) -> bool {
+    matches!(class, "Progman" | "WorkerW")
+}
+/// The class of whatever has the keyboard in a window.
+fn focused(h: HWND) -> String {
+    let mut g = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    unsafe {
+        let t = GetWindowThreadProcessId(h, None);
+        if t == 0 || GetGUIThreadInfo(t, &mut g).is_err() {
+            return String::new();
+        }
+    }
+    class(g.hwndFocus)
+}
+/// Whether the keyboard is in a list of files of Explorer, or on the desktop. While a name is being changed, or in the
+/// address and the search, it is somewhere else. Sends nothing to anybody, so the keyboard hook may ask.
+pub fn in_files() -> bool {
+    let h = unsafe { GetForegroundWindow() };
+    let c = class(h);
+    (c == "CabinetWClass" || is_desktop(&c)) && matches!(focused(h).as_str(), "DirectUIHWND" | "SysListView32")
+}
+/// Whether this window is in front, with nothing being typed in it.
+pub fn in_front(owner: isize) -> bool {
+    let h = unsafe { GetForegroundWindow() };
+    owner != 0 && id(h) == owner && !focused(h).contains("Edit")
+}
+pub fn front() -> isize {
+    unsafe { id(GetForegroundWindow()) }
+}
+/// Whether it is Explorer whose window this is, which can be asked what is selected.
+pub fn is_explorer(owner: isize) -> bool {
+    let c = class(hwnd(owner));
+    c == "CabinetWClass" || is_desktop(&c)
+}
+
+/// The path of what is selected in a window of Explorer or on the desktop. The calling thread needs an apartment of its
+/// own; Explorer may take a moment.
+pub fn selected(owner: isize) -> Option<String> {
+    unsafe {
+        let all: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).ok()?;
+        let view = if is_desktop(&class(hwnd(owner))) {
+            let (desktop, none, mut h) = (VARIANT::from(CSIDL_DESKTOP as i32), VARIANT::default(), 0);
+            view_of(&all.FindWindowSW(&desktop, &none, SWC_DESKTOP, &mut h, SWFO_NEEDDISPATCH).ok()?)?.1
+        } else {
+            // One window has several tabs, and each is a window to this list. The one in front is the first child.
+            let tab = FindWindowExW(Some(hwnd(owner)), None, w!("ShellTabWindowClass"), None).unwrap_or_default();
+            let mut found = None;
+            for i in 0..all.Count().ok()? {
+                let Ok(d) = all.Item(&VARIANT::from(i)) else { continue };
+                let Some((h, v)) = view_of(&d) else { continue };
+                if h == tab || tab.is_invalid() && GetAncestor(h, GA_ROOT) == hwnd(owner) {
+                    found = Some(v);
+                    break;
+                }
+            }
+            found?
+        };
+        let view: IFolderView = view.cast().ok()?;
+        let items: IShellItemArray = view.Items(SVGIO_SELECTION).ok()?;
+        // Of several, the one with the frame.
+        let of = |i: IShellItem| i.GetDisplayName(SIGDN_FILESYSPATH).ok().map(take);
+        let mut paths = (0..items.GetCount().ok()?.min(500)).filter_map(|i| of(items.GetItemAt(i).ok()?));
+        let first = paths.next()?;
+        let with_frame = || -> Option<String> {
+            let folder: IShellFolder = view.GetFolder().ok()?;
+            let child = view.Item(view.GetFocusedItem().ok()?).ok()?;
+            let item: Option<IShellItem> = SHCreateItemWithParent(None, &folder, child).ok();
+            CoTaskMemFree(Some(child as _));
+            of(item?)
+        };
+        let framed = with_frame();
+        Some(framed.filter(|f| *f == first || paths.any(|p| p == *f)).unwrap_or(first))
+    }
+}
+/// The window of a tab, and what shows its files.
+fn view_of(d: &IDispatch) -> Option<(HWND, IShellView)> {
+    unsafe {
+        let b: IShellBrowser = d.cast::<IServiceProvider>().ok()?.QueryService(&SID_STopLevelBrowser).ok()?;
+        Some((b.GetWindow().ok()?, b.QueryActiveShellView().ok()?))
+    }
+}
+
+// What is known about it.
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Facts {
+    pub folder: bool,
+    /// What Windows calls such files.
+    pub sort: String,
+    pub size: u64,
+    /// When it was changed, in local time.
+    pub changed: Option<i64>,
+    /// In the cloud, and only its name here.
+    pub online: bool,
+}
+/// `None` if it is not there, or not for us.
+pub fn facts(path: &str) -> Option<Facts> {
+    use std::os::windows::fs::MetadataExt;
+    let m = std::fs::metadata(path).ok()?;
+    let mut i = SHFILEINFOW::default();
+    unsafe { SHGetFileInfoW(&HSTRING::from(path), FILE_ATTRIBUTE_NORMAL, Some(&mut i), size_of::<SHFILEINFOW>() as u32, SHGFI_TYPENAME) };
+    let changed = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| to_local(d.as_secs() as i64));
+    Some(Facts { folder: m.is_dir(), sort: text(&i.szTypeName), size: m.len(), changed, online: !m.is_dir() && m.file_attributes() & FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0 != 0 })
+}
+/// Its first bytes.
+pub fn head(path: &str, max: usize) -> std::io::Result<Vec<u8>> {
+    let mut v = vec![];
+    std::fs::File::open(path)?.take(max as u64).read_to_end(&mut v)?;
+    Ok(v)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub name: String,
+    pub folder: bool,
+    pub size: u64,
+}
+/// Folders first, then by name as in Explorer: 2 before 10.
+fn sort(v: &mut [Item]) {
+    v.sort_by_cached_key(|i| (!i.folder, Name(HSTRING::from(&i.name))));
+}
+#[derive(PartialEq, Eq)]
+struct Name(HSTRING);
+impl Ord for Name {
+    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
+        unsafe { StrCmpLogicalW(&self.0, &o.0) }.cmp(&0)
+    }
+}
+impl PartialOrd for Name {
+    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(o))
+    }
+}
+/// What is in a folder: folders first, then by name. At most `max`, and how many there are.
+pub fn folder(path: &str, max: usize) -> std::io::Result<(Vec<Item>, usize)> {
+    use std::os::windows::fs::MetadataExt;
+    let mut v: Vec<Item> = std::fs::read_dir(path)?
+        .flatten()
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            // Hidden files stay hidden.
+            (m.file_attributes() & 2 == 0).then(|| Item { name: e.file_name().to_string_lossy().into_owned(), folder: m.is_dir(), size: m.len() })
+        })
+        .collect();
+    sort(&mut v);
+    let n = v.len();
+    v.truncate(max);
+    Ok((v, n))
+}
+/// What is in an archive, as far as Windows can open it: the first level.
+pub fn archive(path: &str, max: usize) -> Result<(Vec<Item>, usize)> {
+    unsafe {
+        let it: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
+        let all: IEnumShellItems = it.BindToHandler(None, &BHID_EnumItems)?;
+        let (mut v, mut n) = (vec![], 0);
+        loop {
+            let (mut one, mut got) = ([None], 0);
+            if all.Next(&mut one, Some(&mut got)).is_err() || got == 0 {
+                break;
+            }
+            let Some(i) = one[0].take() else { break };
+            n += 1;
+            if v.len() < max {
+                let size = i.cast::<IShellItem2>().and_then(|i| i.GetUInt64(&windows::Win32::Storage::EnhancedStorage::PKEY_Size)).unwrap_or(0);
+                let folder = i.GetAttributes(SFGAO_FOLDER).is_ok_and(|a| a.contains(SFGAO_FOLDER));
+                v.push(Item { name: take(i.GetDisplayName(SIGDN_PARENTRELATIVEPARSING)?), folder, size });
+            }
+        }
+        sort(&mut v);
+        Ok((v, n))
+    }
+}
+
+// Pages.
+
+pub struct Pdf {
+    doc: PdfDocument,
+    /// Width and height of the pages, in units of the interface.
+    pub sizes: Vec<(f32, f32)>,
+    pub pages: usize,
+}
+/// Nobody scrolls through more in a preview.
+const PAGES: u32 = 1000;
+impl Pdf {
+    pub fn open(path: &str) -> Result<Pdf> {
+        let f = StorageFile::GetFileFromPathAsync(&HSTRING::from(path))?.join()?;
+        let doc = PdfDocument::LoadFromFileAsync(&f)?.join()?;
+        let pages = doc.PageCount()?;
+        let mut sizes = vec![];
+        for i in 0..pages.min(PAGES) {
+            let s = doc.GetPage(i)?.Size()?;
+            sizes.push((s.Width.max(1.0), s.Height.max(1.0)));
+        }
+        Ok(Pdf { doc, sizes, pages: pages as usize })
+    }
+    /// A page as a picture of that width.
+    pub fn page(&self, i: usize, w: u32) -> Result<Pixels> {
+        let page = self.doc.GetPage(i as u32)?;
+        let o = PdfPageRenderOptions::new()?;
+        o.SetDestinationWidth(w)?;
+        let s = InMemoryRandomAccessStream::new()?;
+        page.RenderWithOptionsToStreamAsync(&s, &o)?.join()?;
+        let n = s.Size()? as u32;
+        let r = DataReader::CreateDataReader(&s.GetInputStreamAt(0)?)?;
+        r.LoadAsync(n)?.join()?;
+        let mut b = vec![0u8; n as usize];
+        r.ReadBytes(&mut b)?;
+        image::decode(&b, 0)
+    }
+}
+
+/// A file the way the parts of Windows for music and films want it.
+pub fn media(path: &str) -> Result<windows::Media::Core::MediaSource> {
+    windows::Media::Core::MediaSource::CreateFromStorageFile(&StorageFile::GetFileFromPathAsync(&HSTRING::from(path))?.join()?)
+}
+
+// Previews other programs bring along, as in the preview pane of Explorer.
+
+/// The one for text; ours does better.
+const PLAIN: GUID = GUID::from_u128(0x1531d583_8375_4d3f_b5fb_d23bbd169f22);
+
+/// Who shows files like this one.
+pub fn handler(path: &str) -> Option<GUID> {
+    let ext = std::path::Path::new(path).extension()?.to_string_lossy().into_owned();
+    let (mut b, mut n) = ([0u16; 64], 64);
+    unsafe {
+        AssocQueryStringW(ASSOCF_INIT_DEFAULTTOSTAR, ASSOCSTR_SHELLEXTENSION, &HSTRING::from(format!(".{ext}")), w!("{8895b1c6-b41f-4c1c-a562-0d564250836f}"), Some(PWSTR(b.as_mut_ptr())), &mut n)
+            .ok()
+            .ok()?;
+        let g = CLSIDFromString(&HSTRING::from(text(&b))).ok()?;
+        (g != PLAIN).then_some(g)
+    }
+}
+/// A preview drawn by another program into a window of ours. It runs in a process of its own.
+pub struct Guest(IPreviewHandler);
+impl Guest {
+    pub fn show(who: &GUID, path: &str, window: isize, w: i32, h: i32) -> Result<Guest> {
+        unsafe {
+            let p: IPreviewHandler = CoCreateInstance(who, None, CLSCTX_LOCAL_SERVER)?;
+            let file = HSTRING::from(path);
+            // Every one of them takes its file in another way.
+            let stream = || -> Result<()> { p.cast::<IInitializeWithStream>()?.Initialize(&SHCreateStreamOnFileEx(&file, STGM_READ.0 | STGM_SHARE_DENY_NONE.0, 0, false, None)?, STGM_READ.0) };
+            let item = || -> Result<()> { p.cast::<IInitializeWithItem>()?.Initialize(&SHCreateItemFromParsingName::<_, _, IShellItem>(&file, None)?, STGM_READ.0) };
+            let name = || -> Result<()> { p.cast::<IInitializeWithFile>()?.Initialize(&file, STGM_READ.0) };
+            stream().or_else(|_| item()).or_else(|_| name())?;
+            let g = Guest(p);
+            g.0.SetWindow(hwnd(window), &RECT { left: 0, top: 0, right: w, bottom: h })?;
+            g.0.DoPreview()?;
+            Ok(g)
+        }
+    }
+    pub fn resize(&self, w: i32, h: i32) {
+        unsafe {
+            let _ = self.0.SetRect(&RECT { left: 0, top: 0, right: w, bottom: h });
+        }
+    }
+}
+impl Drop for Guest {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.0.Unload();
+        }
+    }
+}
+
+// Other programs.
+
+/// Who we are, as Windows writes it.
+pub fn sid() -> Option<String> {
+    unsafe {
+        let mut t = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut t).ok()?;
+        // As numbers with room for eight bytes each, so that the pointer in it lies where it should.
+        let (mut b, mut n) = ([0u64; 32], 0);
+        let r = GetTokenInformation(t, TokenUser, Some(b.as_mut_ptr() as _), size_of_val(&b) as u32, &mut n);
+        let _ = CloseHandle(t);
+        r.ok()?;
+        let mut s = PWSTR::null();
+        ConvertSidToStringSidW((*(b.as_ptr() as *const TOKEN_USER)).User.Sid, &mut s).ok()?;
+        let out = s.to_string().ok();
+        let _ = LocalFree(Some(HLOCAL(s.0 as _)));
+        out
+    }
+}
+fn pipe_path() -> Option<String> {
+    Some(format!(r"\\.\pipe\{}", pipe(&sid()?)))
+}
+/// No path is longer than this many bytes.
+const LINE: usize = 100_000;
+
+/// Listen for programs that ask for a preview, one line at a time, for as long as `on` says so. Sleeps in between. Only
+/// programs of the same user can write there, and only from this computer.
+pub fn listen(on: fn() -> bool, post: Post<Ask>) {
+    let Some(name) = pipe_path() else { return };
+    unsafe {
+        let how = PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS;
+        // Fails if there is one already, which belongs to another copy.
+        let p = CreateNamedPipeW(&HSTRING::from(name), PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE, how, 1, 0, 4096, 0, None);
+        if p.is_invalid() {
+            return;
+        }
+        while on() {
+            // Somebody may have been quicker than we were, and even be gone again.
+            if ConnectNamedPipe(p, None).is_err_and(|e| ![ERROR_PIPE_CONNECTED, ERROR_NO_DATA].iter().any(|k| k.to_hresult() == e.code())) {
+                break;
+            }
+            let (mut line, mut b) = (vec![], [0u8; 4096]);
+            while !line.contains(&b'\n') && line.len() < LINE {
+                let mut n = 0;
+                if ReadFile(p, Some(&mut b), Some(&mut n), None).is_err() || n == 0 {
+                    break;
+                }
+                line.extend_from_slice(&b[..n as usize]);
+            }
+            let _ = DisconnectNamedPipe(p);
+            let line = line.split(|b| *b == b'\n').next().unwrap_or_default();
+            if let Some(a) = std::str::from_utf8(line).ok().and_then(Ask::read).filter(|_| on()) {
+                post(a);
+            }
+        }
+        let _ = CloseHandle(p);
+    }
+}
+/// Wake up whoever listens, so that it asks whether it still should.
+pub fn nudge() {
+    if let Some(p) = pipe_path() {
+        let _ = std::fs::OpenOptions::new().write(true).open(p);
+    }
+}
+
+/// A thread for talking to the shell of Windows, whose parts want an apartment.
+pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) -> Option<std::thread::JoinHandle<()>> {
+    let run = move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        f();
+    };
+    std::thread::Builder::new().name(name.into()).spawn(run).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn names_with_numbers() {
+        let i = |name: &str, folder| Item { name: name.into(), folder, size: 0 };
+        let mut v = [i("file 10", false), i("File 2", false), i("z", true), i("a", false)];
+        sort(&mut v);
+        assert_eq!(v.map(|i| i.name), ["z", "a", "File 2", "file 10"]);
+    }
+}

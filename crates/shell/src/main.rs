@@ -10,6 +10,7 @@ mod input;
 mod install;
 mod jobs;
 mod layout;
+mod look;
 mod overlay;
 mod pick;
 mod render;
@@ -21,6 +22,7 @@ mod tasks;
 mod ui;
 mod uia;
 mod update;
+mod viewer;
 mod views;
 mod win;
 
@@ -36,6 +38,7 @@ const HELP: &str = "smooth [option]
   --restore     bring the Windows taskbar back
   --install     copy to your programs, with a shortcut
   --uninstall   remove that copy
+  --look FILE   show what is in a file; the same again closes it
   --version";
 
 /// How long to wait for Explorer where there is nothing else to do.
@@ -78,6 +81,15 @@ fn main() {
         }
         "--install" => end(install::install()),
         "--uninstall" => end(install::uninstall()),
+        viewer::FLAG => {
+            if args.len() < 2 {
+                eprintln!("{HELP}");
+                std::process::exit(2);
+            }
+            if viewer::run(arg(1), arg(2).parse().ok()).is_err() {
+                std::process::exit(1);
+            }
+        }
         "--claude-statusline" => install::claude_line(),
         "--version" => println!("{} {}", smooth_core::APP, env!("CARGO_PKG_VERSION")),
         "--help" | "-h" | "/?" => println!("{HELP}"),
