@@ -145,6 +145,8 @@ behaviour are the same: Arke is under the AGPL, and none of its code is in here.
 the settings are the bar's to write.
 
 Textures of games (`core/dds.rs`) are unpacked here, as Windows reads only three of their formats.
+Comics are opened with `archiveint.dll`, the library of Windows behind `tar`, which knows RAR as well (`platform/comics.rs`). It reads
+an archive only forwards, so it stays open at the page that was read last.
 
 Other programs ask through the pipe `\\.\pipe\Smooth.Look.<SID of the user>`, one line of UTF-8 per connection:
 

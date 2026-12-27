@@ -231,7 +231,7 @@ fn inside(ui: &mut Ui, mut a: Rect, i: usize, f: &Folder) {
     head.cut_left(w + 24.0);
     ui.field(rect(head.x, head.cy() - 17.0, head.w.min(320.0), 34.0), Field::FolderApps, tr("Search apps"), Some(g::SEARCH), 13.5);
     let found = others(st, f);
-    if found.is_empty() && !st.apps.is_empty() {
+    if found.is_empty() && !st.draft(Field::FolderApps).trim().is_empty() {
         ui.text(tr("Nothing found"), a.cut_top(TILE).inset(6.0, 0.0), 13.0, 400, c.faint);
     }
     row_of_tiles(ui, &mut a, found.into_iter().map(|x| x.id.as_str()), |ui, r, id| choice(ui, r, id, i, false));
