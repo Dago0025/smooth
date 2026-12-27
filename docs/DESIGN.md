@@ -168,7 +168,7 @@ That is the form the setting *Preview program for Quick Look* of [Arke](https://
 not hear when the preview is closed in another way than by its own space bar, and then does not send the next change of the selection. As `Toggle` with another file shows
 that file instead of closing, the next Space puts it right.
 
-Left and right show the next file: while the preview has the keyboard (after Tab, or a click into a folder), and with the buttons at any time. In a window of
+Left and right show the next file, wherever the keyboard is, unless there are pages to turn or a film to move in; so do the buttons. In a window of
 Explorer the selection moves along, in the order it has there; otherwise the files go by their names.
 
 Presentations are read by `core/slides.rs` from the packed XML and painted by `shell/deck.rs`, so they look the same whether PowerPoint is there or not, and a
