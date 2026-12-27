@@ -171,6 +171,9 @@ pub fn step_arke(owner: isize, by: i32) {
 fn side_by_side(owner: isize) -> bool {
     static LAST: AtomicBool = AtomicBool::new(false);
     let ask = || unsafe {
+        let mut all = RECT::default();
+        GetWindowRect(hwnd(owner), &mut all).ok()?;
+        let tall = all.bottom - all.top;
         let a: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
         let walk = a.ControlViewWalker().ok()?;
         // It begins to tell only when it is asked, and until then the window itself seems to have the keyboard.
@@ -178,6 +181,10 @@ fn side_by_side(owner: isize) -> bool {
             let there = || {
                 let e = a.GetFocusedElement().ok().filter(|e| e.CurrentNativeWindowHandle().is_ok_and(|h| h.is_invalid()))?;
                 let r = e.CurrentBoundingRectangle().ok()?;
+                // A whole column of files, with the next one beside it: in there they are below each other.
+                if (r.bottom - r.top) * 5 > tall * 3 {
+                    return Some(false);
+                }
                 let beside = |n: Result<IUIAutomationElement>| {
                     let n = n.ok()?.CurrentBoundingRectangle().ok()?;
                     (n.bottom > n.top).then(|| (r.top - n.top).abs() * 2 < r.bottom - r.top)
