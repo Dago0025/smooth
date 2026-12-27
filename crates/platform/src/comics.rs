@@ -26,19 +26,19 @@ impl Library {
         unsafe {
             let l = LoadLibraryExW(w!("archiveint.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)?;
             macro_rules! get {
-                ($name:literal) => {
-                    std::mem::transmute(GetProcAddress(l, PCSTR(concat!($name, "\0").as_ptr())).ok_or_else(Error::from_thread)?)
+                ($name:literal, $what:ty) => {
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, $what>(GetProcAddress(l, PCSTR(concat!($name, "\0").as_ptr())).ok_or_else(Error::from_thread)?)
                 };
             }
             Ok(Library {
-                new: get!("archive_read_new"),
-                filters: get!("archive_read_support_filter_all"),
-                formats: get!("archive_read_support_format_all"),
-                open: get!("archive_read_open_filename_w"),
-                next: get!("archive_read_next_header"),
-                name: get!("archive_entry_pathname_w"),
-                data: get!("archive_read_data"),
-                free: get!("archive_read_free"),
+                new: get!("archive_read_new", unsafe extern "C" fn() -> Ptr),
+                filters: get!("archive_read_support_filter_all", Plain),
+                formats: get!("archive_read_support_format_all", Plain),
+                open: get!("archive_read_open_filename_w", unsafe extern "C" fn(Ptr, *const u16, usize) -> i32),
+                next: get!("archive_read_next_header", unsafe extern "C" fn(Ptr, *mut Ptr) -> i32),
+                name: get!("archive_entry_pathname_w", unsafe extern "C" fn(Ptr) -> *const u16),
+                data: get!("archive_read_data", unsafe extern "C" fn(Ptr, *mut c_void, usize) -> isize),
+                free: get!("archive_read_free", Plain),
             })
         }
     }
