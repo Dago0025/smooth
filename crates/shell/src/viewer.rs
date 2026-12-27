@@ -1822,7 +1822,7 @@ impl Viewer {
         look::thread("step", move || {
             if known && look::is_arke(owner) {
                 // It answers by itself, with what is selected then.
-                look::step_arke(owner, &path, by);
+                look::step_arke(owner, by);
                 wire.send(News::Stepped(Some(path)));
                 return;
             }

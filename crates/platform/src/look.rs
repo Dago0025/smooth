@@ -147,8 +147,8 @@ pub fn is_arke(owner: isize) -> bool {
 /// Have Arke choose the file `by` places further. It goes by its own order and says itself what is chosen then, as if the
 /// arrow key had been pressed there: down where files are below each other, right where they are side by side. There, left
 /// and right would fold folders, or leave for another one.
-pub fn step_arke(owner: isize, path: &str, by: i32) {
-    let vk = match (side_by_side(owner, path), by < 0) {
+pub fn step_arke(owner: isize, by: i32) {
+    let vk = match (side_by_side(owner), by < 0) {
         (true, true) => VK_LEFT,
         (true, false) => VK_RIGHT,
         (false, true) => VK_UP,
@@ -156,24 +156,27 @@ pub fn step_arke(owner: isize, path: &str, by: i32) {
     };
     unsafe {
         let code = (MapVirtualKeyW(vk.0 as u32, MAPVK_VK_TO_VSC) as isize) << 16 | 1 << 24 | 1;
-        for _ in 0..by.abs() {
+        for i in 0..by.abs() {
+            // It moves on from what it has drawn, so it needs a moment in between.
+            if i > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(35));
+            }
             let _ = PostMessageW(Some(hwnd(owner)), WM_KEYDOWN, WPARAM(vk.0 as usize), LPARAM(code));
             let _ = PostMessageW(Some(hwnd(owner)), WM_KEYUP, WPARAM(vk.0 as usize), LPARAM(code | 0xc000_0000u32 as i32 as isize));
         }
     }
 }
-/// Whether the files of a window lie next to each other, going by what it tells screen readers about this one, which has
-/// the keyboard, and those before and after it. What it was the last time counts while the keyboard is elsewhere.
-fn side_by_side(owner: isize, path: &str) -> bool {
+/// Whether the files of a window lie next to each other, going by what it tells screen readers about the one that has the
+/// keyboard, and those before and after it. What it was the last time counts while the keyboard is elsewhere.
+fn side_by_side(owner: isize) -> bool {
     static LAST: AtomicBool = AtomicBool::new(false);
-    let stem = std::path::Path::new(path).file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let ask = || unsafe {
         let a: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
         let walk = a.ControlViewWalker().ok()?;
-        // It begins to tell only when it is asked, and until then something else seems to have the keyboard.
+        // It begins to tell only when it is asked, and until then the window itself seems to have the keyboard.
         for _ in 0..8 {
             let there = || {
-                let e = a.GetFocusedElement().ok().filter(|e| e.CurrentName().is_ok_and(|n| n.to_string().contains(&stem)))?;
+                let e = a.GetFocusedElement().ok().filter(|e| e.CurrentNativeWindowHandle().is_ok_and(|h| h.is_invalid()))?;
                 let r = e.CurrentBoundingRectangle().ok()?;
                 let beside = |n: Result<IUIAutomationElement>| {
                     let n = n.ok()?.CurrentBoundingRectangle().ok()?;
@@ -190,8 +193,8 @@ fn side_by_side(owner: isize, path: &str) -> bool {
         }
         None
     };
-    if let Some(b) = (front() == owner).then(ask).flatten() {
-        LAST.store(b, Relaxed);
+    if front() == owner {
+        LAST.store(ask().unwrap_or(false), Relaxed);
     }
     LAST.load(Relaxed)
 }
