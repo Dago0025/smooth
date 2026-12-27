@@ -23,14 +23,16 @@ use smooth_core::{rect, Rect};
 use smooth_platform::comics::Comic;
 use smooth_platform::image::Pixels;
 use smooth_platform::look::{self, Facts, Guest, Item, Pdf, Place};
+use smooth_platform::msi;
+use smooth_platform::page::Page;
 use smooth_platform::util::{self, hwnd, id};
 use smooth_platform::{apps, image};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Foundation::{Size, TimeSpan, TypedEventHandler};
@@ -74,6 +76,8 @@ const CONTROLS: f32 = 96.0;
 const READ: f32 = 760.0;
 /// The controls of a film go away when nobody has moved for this long.
 const QUIET: Duration = Duration::from_secs(2);
+/// Files that are only passed on the way to another one are not read: not before the arrow key has rested for this long.
+const REST: Duration = Duration::from_millis(120);
 /// More of a text, a list or a picture nobody needs to see at a glance.
 const TEXT: usize = 2 << 20;
 /// A table takes less room on the screen than its text, and is sorted as a whole.
@@ -84,6 +88,8 @@ const DECK: usize = 400 << 20;
 const STRIP: f32 = 156.0;
 const SMALL: f32 = 128.0;
 const ROWS: usize = 2000;
+/// Files of an installer.
+const PACKED: usize = 300;
 const PIXELS: u32 = 3840;
 /// Textures come in powers of two.
 const TEXELS: u32 = 4096;
@@ -112,6 +118,7 @@ pub fn leaving() -> bool {
 /// Show a file until the window is closed. If there is a preview already, it is asked instead.
 pub fn run(path: &str, owner: Option<isize>) -> Result<()> {
     let path = std::path::absolute(path).map(|p| p.to_string_lossy().into_owned()).unwrap_or(path.into());
+    let chosen = owner.is_some();
     let owner = owner.unwrap_or_else(look::front);
     if window().is_some_and(|h| crate::look::send(h, &Ask::Toggle(path.clone()), owner)) {
         return Ok(());
@@ -122,6 +129,12 @@ pub fn run(path: &str, owner: Option<isize>) -> Result<()> {
         let _queue = CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA })?;
         let v = Viewer::new(owner)?;
         let h = v.window;
+        // Then it is what is selected in that window, and whatever is selected there next is shown. Nothing is missed, even
+        // if it changes before all of this is up.
+        if chosen {
+            v.tell(Some(&path));
+        }
+        v.follow();
         VIEWER.set(Some(v));
         with(|v| v.show(path));
         drain();
@@ -316,6 +329,10 @@ enum News {
     Front(isize),
     /// Something else was selected in the window this belongs to.
     Selected(String),
+    /// Where the arrow keys have led.
+    Stepped(Option<String>),
+    /// A web page can be seen, or there is nothing here to show one with.
+    Web(u64, bool),
     Opened(u64),
     Failed(u64),
     Place(u64, Option<Place>),
@@ -339,6 +356,8 @@ enum Got {
     /// The same with headings and tables, as the box for text wants it.
     Rich(String, bool),
     Table(Table, bool),
+    /// Its address.
+    Web(String),
     /// With the archive, for its pictures.
     Deck(Deck, Vec<u8>),
     Guest(GUID),
@@ -357,18 +376,19 @@ impl Wire {
 }
 
 /// Slow; runs on a thread of its own.
-fn load(path: &str, tones: &Tones) -> Answer {
+fn load(path: &str, tones: &Tones, source: bool) -> Answer {
     let facts = look::facts(path);
     let icon = facts.as_ref().and_then(|_| apps::icon(path, 48));
     let got = match &facts {
         None => Got::Card(None, tr("It cannot be opened")),
         // Looking would bring all of it here.
         Some(f) if f.online => Got::Card(apps::preview(path, 256), tr("Only online: open it to download it")),
-        Some(f) => read(path, f, tones).unwrap_or_else(|| Got::Card(apps::preview(path, 512), "")),
+        Some(f) => read(path, f, tones, source).unwrap_or_else(|| Got::Card(apps::preview(path, 512), "")),
     };
     Answer { facts, icon, got }
 }
-fn read(path: &str, f: &Facts, tones: &Tones) -> Option<Got> {
+/// `source`: web pages as they are written.
+fn read(path: &str, f: &Facts, tones: &Tones, source: bool) -> Option<Got> {
     let head = if f.folder { vec![] } else { look::head(path, 8192).ok()? };
     let guest = || look::handler(path).map(Got::Guest);
     let list = |r: Option<(Vec<Item>, usize)>| r.map(|(v, n)| Got::List(v, n));
@@ -415,16 +435,22 @@ fn read(path: &str, f: &Facts, tones: &Tones) -> Option<Got> {
         }
         Kind::Markdown => {
             let b = look::head(path, TEXT).ok()?;
-            let pal = &tones.pal;
-            let on = |c: Color| tones.sheet.mix(c.alpha(1.0), c.a);
-            let c = markdown::Colors { text: on(pal.text), dim: on(pal.dim), accent: pal.accent, well: on(pal.track), line: on(pal.track) };
-            Some(Got::Rich(markdown::rtf(&decode(&b), &c), f.size > b.len() as u64))
+            Some(rich(&decode(&b), tones, f.size > b.len() as u64))
         }
+        Kind::Web if source => words(),
+        Kind::Web => Some(Got::Web(rules::url(path))),
+        Kind::Installer => msi::read(path, PACKED).map(|p| rich(&p.markdown(bytes), tones, false)).or_else(guest),
         Kind::Text => words(),
         Kind::Other => guest().or_else(|| is_text(&head).then(words)?),
     }
 }
 
+fn rich(text: &str, tones: &Tones, cut: bool) -> Got {
+    let pal = &tones.pal;
+    let on = |c: Color| tones.sheet.mix(c.alpha(1.0), c.a);
+    let c = markdown::Colors { text: on(pal.text), dim: on(pal.dim), accent: pal.accent, well: on(pal.track), line: on(pal.track) };
+    Got::Rich(markdown::rtf(text, &c), cut)
+}
 fn texture(path: &str) -> Option<Got> {
     let t = dds::read(&look::head(path, 1 << 30).ok()?, TEXELS)?;
     let mut more = vec![t.format];
@@ -489,6 +515,8 @@ enum View {
     Media(Media),
     Text(HWND),
     Guest(Option<Guest>, HWND),
+    /// A web page, and whether there is something to see yet.
+    Web(Option<Page>, HWND, bool),
     Card(Option<Rc<Bitmap>>, &'static str),
 }
 struct Show {
@@ -546,7 +574,10 @@ impl Drop for View {
             // It has to go before its window does.
             g.take();
         }
-        if let View::Text(h) | View::Guest(_, h) = self {
+        if let View::Web(p, ..) = self {
+            p.take();
+        }
+        if let View::Text(h) | View::Guest(_, h) | View::Web(_, h, _) = self {
             unsafe {
                 let _ = DestroyWindow(*h);
             }
@@ -558,6 +589,8 @@ impl Drop for View {
 enum Spot {
     // At the top.
     Open,
+    /// A web page as it is written, or as it looks.
+    Source,
     With,
     Reveal,
     Close,
@@ -633,6 +666,22 @@ struct Viewer {
     more: String,
     view: View,
     turn: u64,
+    /// The same, for the threads that read: late ones need not begin.
+    now: Arc<AtomicU64>,
+    /// What is selected in the window this belongs to, as far as is known.
+    told: Arc<Mutex<Option<String>>>,
+    /// How many files further the arrow keys want to go, and whether that is being found out.
+    steps: i32,
+    stepping: bool,
+    asked: Option<Instant>,
+    /// The question that was answered last.
+    seen: u64,
+    /// Web pages as they are written; and whether there is a browser for them at all.
+    source: bool,
+    browser: bool,
+    /// Since when another program shows its preview in here, and whether the user has come here on purpose.
+    guest: Option<Instant>,
+    mine: bool,
     wire: Wire,
     rx: Receiver<News>,
     out: bool,
@@ -714,6 +763,16 @@ impl Viewer {
                 more: String::new(),
                 view: View::Wait,
                 turn: 0,
+                now: Arc::default(),
+                told: Arc::default(),
+                steps: 0,
+                stepping: false,
+                asked: None,
+                seen: 0,
+                source: false,
+                browser: true,
+                guest: None,
+                mine: false,
                 wire: Wire { tx, window: id(h) },
                 rx,
                 out: false,
@@ -732,17 +791,23 @@ impl Viewer {
                 files: cfg.bar.files.clone(),
             };
             SCALE.set(v.scale);
-            v.follow();
             Ok(v)
         }
     }
-    /// Look at the window this belongs to, five times a second while there is something to see.
+    /// What is selected in the window this belongs to.
+    fn tell(&self, path: Option<&str>) {
+        *self.told.lock().unwrap() = path.map(String::from);
+    }
+    fn chosen(&self) -> bool {
+        self.told.lock().unwrap().as_ref().is_some_and(|t| same(t, &self.path))
+    }
+    /// Look at the window this belongs to, ten times a second while there is something to see.
     fn follow(&self) {
-        let (owner, wire) = (self.owner.clone(), self.wire.clone());
+        let (owner, wire, told) = (self.owner.clone(), self.wire.clone(), self.told.clone());
         look::thread("follow", move || {
-            let (mut front, mut last) = (look::front(), None);
+            let mut front = look::front();
             loop {
-                std::thread::sleep(Duration::from_millis(200));
+                std::thread::sleep(Duration::from_millis(100));
                 let (o, f) = (owner.load(Relaxed), look::front());
                 if f != front && f != 0 {
                     front = f;
@@ -751,15 +816,16 @@ impl Viewer {
                     }
                 }
                 if f == o && look::is_explorer(o) && look::in_files() {
-                    let now = look::selected(o);
-                    // The first look only finds out where things stand.
-                    if let (Some(p), Some(Some(l))) = (&now, &last) {
-                        if p != l && !wire.send(News::Selected(p.clone())) {
-                            return;
-                        }
+                    let Some(now) = look::selected(o) else { continue };
+                    let mut t = told.lock().unwrap();
+                    // If it is not known yet, the first look only finds out where things stand.
+                    let new = t.as_ref().is_some_and(|t| !same(t, &now));
+                    if new || t.is_none() {
+                        *t = Some(now.clone());
                     }
-                    if now.is_some() || last.is_none() {
-                        last = Some(now);
+                    drop(t);
+                    if new && !wire.send(News::Selected(now)) {
+                        return;
                     }
                 }
             }
@@ -770,19 +836,26 @@ impl Viewer {
 
     fn show(&mut self, path: String) {
         self.turn += 1;
+        self.now.store(self.turn, Relaxed);
         SHOWN.set(path.clone());
         self.path = path.clone();
+        // One after the other: only the last one is worth reading, above all from a slow drive.
+        let rest = self.asked.replace(Instant::now()).is_some_and(|t| t.elapsed() < REST * 3);
+        let (late, source) = (self.now.clone(), self.source || !self.browser);
         let (turn, wire, tones) = (self.turn, self.wire.clone(), self.tones);
         let (there, file, owner) = (wire.clone(), path.clone(), self.owner.load(Relaxed));
         look::thread("place", move || {
             there.send(News::Place(turn, look::place(owner, &file)));
         });
         look::thread("load", move || {
-            wire.send(News::Got(turn, Box::new(load(&path, &tones))));
+            if rest {
+                std::thread::sleep(REST);
+            }
+            if late.load(Relaxed) == turn {
+                wire.send(News::Got(turn, Box::new(load(&path, &tones, source))));
+            }
         });
-        if !self.out {
-            unsafe { SetTimer(Some(hwnd(self.window)), LATE, 250, None) };
-        }
+        unsafe { SetTimer(Some(hwnd(self.window)), LATE, 250, None) };
     }
     fn news(&mut self, n: News) {
         match n {
@@ -826,12 +899,46 @@ impl Viewer {
                 self.tell_keys();
                 self.paint();
             }
+            News::Stepped(p) => {
+                self.stepping = false;
+                if let Some(p) = p {
+                    if !same(&p, &self.path) {
+                        self.show(p);
+                    }
+                    if self.steps != 0 {
+                        self.go_on();
+                    }
+                } else {
+                    // That was the last one.
+                    self.steps = 0;
+                }
+            }
+            News::Web(t, true) if t == self.turn => {
+                if let View::Web(_, h, seen) = &mut self.view {
+                    *seen = true;
+                    let _ = unsafe { ShowWindow(*h, SW_SHOWNOACTIVATE) };
+                }
+            }
+            // Then as it is written.
+            News::Web(t, false) if t == self.turn => {
+                self.browser = false;
+                self.show(self.path.clone());
+            }
             News::Place(t, p) if t == self.turn => {
                 self.place = p;
                 self.tell_keys();
                 self.paint_foot();
             }
-            News::Front(f) => self.layer(f),
+            News::Front(f) => {
+                self.layer(f);
+                // The preview of another program has taken the keyboard, which nobody has asked for.
+                if f == self.window && !self.mine && self.guest.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+                    let _ = unsafe { SetForegroundWindow(hwnd(self.owner.load(Relaxed))) };
+                }
+                if f != self.window {
+                    self.mine = false;
+                }
+            }
             News::Selected(p) if !same(&p, &self.path) => self.show(p),
             _ => {}
         }
@@ -862,10 +969,13 @@ impl Viewer {
         }
     }
     fn got(&mut self, a: Answer) {
+        self.seen = self.turn;
         self.facts = a.facts;
         self.icon = a.icon.map(bitmap);
         self.more.clear();
         self.turned = 0.0;
+        self.guest = None;
+        self.mine = look::front() == self.window;
         // What was there goes first: a film goes on talking, and a window would stay on top.
         self.set(View::Wait);
         match a.got {
@@ -939,8 +1049,10 @@ impl Viewer {
                 // The window comes first; the preview may take a while.
                 self.paint();
                 self.appear();
+                self.guest = Some(Instant::now());
                 self.view = self.guest(&who);
             }
+            Got::Web(url) => self.view = self.web(url),
             Got::Card(p, why) => self.view = View::Card(p.map(bitmap), why),
         }
         // Only a film is worth the whole screen.
@@ -950,6 +1062,10 @@ impl Viewer {
         self.paint();
         self.appear();
         self.tell_keys();
+        // Unless the user was here before, the keyboard goes back to where the files are.
+        if self.guest.is_some() && !self.mine && look::front() == self.window {
+            let _ = unsafe { SetForegroundWindow(hwnd(self.owner.load(Relaxed))) };
+        }
         // If the keyboard is here, it stays here with the next file.
         if look::front() == self.window {
             self.hold();
@@ -970,6 +1086,7 @@ impl Viewer {
         self.paint_body();
     }
     fn take_keys(&mut self) {
+        self.mine = true;
         util::earn_foreground();
         let _ = unsafe { SetForegroundWindow(hwnd(self.window)) };
         self.hold();
@@ -986,15 +1103,16 @@ impl Viewer {
     }
     /// The keys that are of use for what is shown, also while the keyboard is elsewhere.
     fn tell_keys(&self) {
-        let aside = self.place.is_some_and(|p| p.aside);
-        let turn = if aside { rules::PAGES } else { rules::PAGES | rules::ASIDE };
-        let keys = match &self.view {
-            View::Pages { sizes, .. } => rules::ZOOMS | if sizes.len() > 1 { turn } else { 0 },
-            View::Deck(s) if s.deck.slides.len() > 1 => turn,
-            View::Media(_) => rules::PLAYER | rules::ASIDE,
-            View::Picture { .. } | View::Text(_) => rules::ZOOMS,
-            _ => 0,
-        };
+        // Left and right always: in a list whose files are below each other they would do nothing, or something else.
+        let keys = rules::ASIDE
+            | match &self.view {
+                View::Pages { sizes, .. } => rules::ZOOMS | if sizes.len() > 1 { rules::PAGES } else { 0 },
+                View::Deck(s) if s.deck.slides.len() > 1 => rules::PAGES,
+                View::Media(_) => rules::PLAYER,
+                View::Picture { .. } | View::Text(_) | View::Web(..) => rules::ZOOMS,
+                View::Guest(..) => rules::GUEST,
+                _ => 0,
+            };
         look::want(self.window, keys);
     }
     /// A slide has its pictures; now it can be painted.
@@ -1087,6 +1205,17 @@ impl Viewer {
             }
         }
     }
+    fn web(&self, url: String) -> View {
+        let Ok(h) = self.child(w!("STATIC"), WS_CLIPCHILDREN) else { return View::Card(None, "") };
+        // Until there is something in it.
+        let _ = unsafe { ShowWindow(h, SW_HIDE) };
+        self.put(h, self.inside());
+        let (turn, wire) = (self.turn, self.wire.clone());
+        let page = Page::show(url, id(h), self.window, self.large as f64, move |ok| {
+            wire.send(News::Web(turn, ok));
+        });
+        View::Web(Some(page), h, false)
+    }
     fn play(&self, f: &MediaSource, film: bool) -> Result<(MediaPlayer, Option<(SpriteVisual, MediaPlayerSurface)>)> {
         let p = MediaPlayer::new()?;
         // Nothing for the media keys and for the pill: it is only a look.
@@ -1139,7 +1268,7 @@ impl Viewer {
     }
     /// The sheet of something to read, on the stage.
     fn sheet(&self) -> Option<Rect> {
-        let read = matches!(self.view, View::Text(_)) && matches!(kind(&self.path, false, &[]), Kind::Markdown);
+        let read = matches!(self.view, View::Text(_)) && matches!(kind(&self.path, false, &[]), Kind::Markdown | Kind::Installer);
         let a = self.area();
         read.then(|| rect(0.0, a.y, a.w, a.h).center((READ * self.large + 64.0).min(a.w - 2.0 * PAD), a.h - 2.0 * PAD))
     }
@@ -1149,6 +1278,9 @@ impl Viewer {
             return rect(s.x + 32.0, s.y + 20.0, (s.w - 38.0).max(1.0), (s.h - 32.0).max(1.0));
         }
         let a = self.area();
+        if matches!(self.view, View::Web(..)) || matches!(self.view, View::Wait) && kind(&self.path, false, &[]) == Kind::Web {
+            return rect(EDGE, a.y, (a.w - 2.0 * EDGE).max(1.0), a.h);
+        }
         rect(GAP, a.y + 6.0, (a.w - GAP - EDGE).max(1.0), (a.h - 6.0).max(1.0))
     }
     fn put(&self, h: HWND, a: Rect) {
@@ -1198,6 +1330,10 @@ impl Viewer {
     fn wide(&self, s: &str, size: f32, weight: u16) -> f32 {
         self.gfx.shared.measure(s, size, weight, None).0.ceil()
     }
+    /// Whether it can be shown in two ways.
+    fn is_web(&self) -> bool {
+        self.browser && self.facts.as_ref().is_some_and(|f| !f.folder && !f.online) && kind(&self.path, false, &[]) == Kind::Web
+    }
     /// Everything that can be clicked, and where. What comes first is on top.
     fn spots(&self) -> Vec<(Spot, Rect)> {
         let (w, h) = self.size();
@@ -1216,6 +1352,9 @@ impl Viewer {
             if self.facts.as_ref().is_some_and(|f| !f.folder) {
                 top(Spot::With, BUTTON, BUTTON);
             }
+            if self.is_web() {
+                top(Spot::Source, BUTTON, BUTTON);
+            }
             top(Spot::Open, self.wide(tr("Open"), 13.0, 400) + 24.0, 28.0);
             let y = h - FOOT + (FOOT - BUTTON) / 2.0;
             let after = rect(w - 8.0 - BUTTON, y, BUTTON, BUTTON);
@@ -1223,7 +1362,7 @@ impl Viewer {
             let before = after.offset(-n - BUTTON, 0.0);
             v.push((Spot::After, after));
             v.push((Spot::Before, before));
-            if let (View::Text(_), Some(s)) = (&self.view, self.zoomed()) {
+            if let (View::Text(_) | View::Web(..), Some(s)) = (&self.view, self.zoomed()) {
                 // The text is a window of its own, over all that is painted, so this cannot float there.
                 let n = self.wide(&s, 12.0, 400) + 20.0;
                 v.push((Spot::Zoom, rect(before.x - n - 8.0, y + 3.0, n, BUTTON - 6.0)));
@@ -1310,7 +1449,7 @@ impl Viewer {
                 let part = if part < 1.0 { "< 1%".into() } else { format!("{part:.0}%") };
                 Some(if zoom.by > 1.0 || part == "100%" { part } else { format!("{}{DOT}{part}", tr("Fit")) })
             }
-            View::Text(_) | View::Pages { .. } => (self.large != 1.0).then(|| format!("{:.0}%", self.large * 100.0)),
+            View::Text(_) | View::Web(..) | View::Pages { .. } => (self.large != 1.0).then(|| format!("{:.0}%", self.large * 100.0)),
             _ => None,
         }
     }
@@ -1411,6 +1550,10 @@ impl Viewer {
                     Spot::Before => self.step(-1),
                     Spot::After => self.step(1),
                     Spot::Open => self.open(),
+                    Spot::Source => {
+                        self.source ^= true;
+                        self.show(self.path.clone());
+                    }
                     Spot::With => self.open_with(),
                     Spot::Reveal => {
                         crate::files::reveal(&self.path, self.files.as_ref());
@@ -1466,6 +1609,9 @@ impl Viewer {
             Ev::Ask(Ask::Close, _) | Ev::Close => self.close(),
             Ev::Ask(Ask::Toggle(p), _) if same(&p, &self.path) => self.close(),
             Ev::Ask(Ask::Toggle(p) | Ask::Switch(p), owner) => {
+                // Arke says what is selected in it, and Explorer is looked at.
+                let new = if owner != 0 && owner != self.window { owner } else { self.owner.load(Relaxed) };
+                self.tell(Some(p.as_str()).filter(|_| !look::is_explorer(new)));
                 if owner != 0 && owner != self.window {
                     self.owner.store(owner, Relaxed);
                 }
@@ -1479,7 +1625,14 @@ impl Viewer {
                 }
             }
             Ev::Tick(LATE) => {
-                // Better an empty window than none at all.
+                // Better an empty window than none at all, and better the new name than the file before.
+                if self.out && self.seen != self.turn {
+                    self.facts = None;
+                    self.icon = None;
+                    self.more.clear();
+                    self.set(View::Wait);
+                    self.tell_keys();
+                }
                 self.paint();
                 self.appear();
             }
@@ -1644,14 +1797,31 @@ impl Viewer {
         }
         self.paint_over();
     }
-    /// Show the next file, or the one before: in the order of Explorer if it is shown there, else by name.
-    fn step(&self, by: i32) {
-        let (owner, path, wire) = (self.owner.load(Relaxed), self.path.clone(), self.wire.clone());
+    /// Show the next file, or the one before: in the order of the window it was chosen in, else by name. However fast the
+    /// keys come, each of them counts.
+    fn step(&mut self, by: i32) {
+        self.steps += by;
+        self.go_on();
+    }
+    fn go_on(&mut self) {
+        if self.stepping || self.steps == 0 {
+            return;
+        }
+        self.stepping = true;
+        let (by, known) = (std::mem::take(&mut self.steps), self.chosen());
+        let (owner, path, wire, told) = (self.owner.load(Relaxed), self.path.clone(), self.wire.clone(), self.told.clone());
         look::thread("step", move || {
-            let there = if look::is_explorer(owner) { look::step(owner, &path, by) } else { None };
-            if let Some(p) = there.unwrap_or_else(|| look::neighbour(&path, by)) {
-                wire.send(News::Selected(p));
+            if known && look::is_arke(owner) {
+                // It answers by itself, with what is selected then.
+                look::step_arke(owner, by);
+                wire.send(News::Stepped(Some(path)));
+                return;
             }
+            let there = if look::is_explorer(owner) { look::step(owner, &path, by, known) } else { None };
+            if let Some(Some(p)) = &there {
+                *told.lock().unwrap() = Some(p.clone());
+            }
+            wire.send(News::Stepped(there.unwrap_or_else(|| look::neighbour(&path, by))));
         });
     }
     /// Look into what is chosen in a folder; anything else is opened.
@@ -1790,10 +1960,12 @@ impl Viewer {
                 self.paint_over();
             }
             View::Picture { .. } => self.zoom_picture(by as f32, (0.0, 0.0)),
-            View::Text(_) | View::Pages { .. } => {
+            View::Text(_) | View::Web(..) | View::Pages { .. } => {
                 self.large = rules::resize(self.large, by);
-                if let View::Text(h) = &self.view {
-                    zoom_text(*h, self.large);
+                match &self.view {
+                    View::Text(h) => zoom_text(*h, self.large),
+                    View::Web(Some(p), ..) => p.zoom(self.large as f64),
+                    _ => {}
                 }
                 self.paint();
             }
@@ -1886,6 +2058,12 @@ impl Viewer {
                 *at = (*at + by).clamp(0.0, (tall - a.h).max(0.0));
             }
             View::Table { .. } => return self.slide_table(0.0, -by),
+            View::Web(Some(p), ..) => {
+                if by != 0.0 {
+                    p.scroll(if by.abs() >= 1e9 { by * f32::INFINITY } else { by / a.h.max(1.0) });
+                }
+                return;
+            }
             View::Text(h) => {
                 let how = match by {
                     b if b <= -1e9 => SB_TOP,
@@ -1923,6 +2101,12 @@ impl Viewer {
         let i = self.inside();
         match &self.view {
             View::Text(h) => self.put(*h, i),
+            View::Web(p, h, _) => {
+                self.put(*h, i);
+                if let Some(p) = p {
+                    p.resize();
+                }
+            }
             View::Guest(g, h) => {
                 self.put(*h, i);
                 if let Some(g) = g {
@@ -1987,6 +2171,7 @@ impl Viewer {
                         p.stroke(r, 6.0, 1.0, c.text.alpha(0.18));
                         p.text(tr("Open"), r, TextStyle { align: Align::Center, ..line(13.0, 400, c.text) });
                     }
+                    Spot::Source => self.sign(p, s, if self.source { g::GLOBE } else { g::CODE }, r, true),
                     Spot::With => self.sign(p, s, g::WITH, r, true),
                     Spot::Reveal => self.sign(p, s, g::FOLDER, r, true),
                     Spot::Close => {
@@ -2215,7 +2400,7 @@ impl Viewer {
         self.layer_at(&self.body, a, |p| {
             let r = p.area();
             match &self.view {
-                View::Wait => p.text(tr("Loading…"), r, center(13.0, 400, c.faint)),
+                View::Wait | View::Web(_, _, false) => p.text(tr("Loading…"), r, center(13.0, 400, c.faint)),
                 View::Picture { b, size, zoom, clear, .. } => {
                     let (w, h) = shown(b, *size, a);
                     let to = r.center(w * zoom.by, h * zoom.by).offset(zoom.x, zoom.y);
@@ -2344,7 +2529,7 @@ impl Viewer {
                         p.stroke(s, 12.0, 1.0, c.line);
                     }
                 }
-                View::Guest(..) | View::Media(_) => {}
+                View::Guest(..) | View::Web(..) | View::Media(_) => {}
             }
         });
     }

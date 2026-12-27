@@ -121,7 +121,7 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 let mut t = q.cut_top(20.0);
                 // How busy a drive is, only the computer knows that it is in.
                 let first = if d.far { tr("Network").to_lowercase() } else { tr("{} active").replace("{}", &percent(d.busy)) };
-                let says = format!("{first} · {}", tr("{} free").replace("{}", &bytes(d.free)));
+                let says = if d.told() { format!("{first} · {}", tr("{} free").replace("{}", &bytes(d.free))) } else { first };
                 let w = ui.p.measure(&says, 12.0, 400) + 2.0;
                 ui.right(&says, t.cut_right(w), 12.0, 400, c.dim);
                 t.cut_right(8.0);
@@ -129,7 +129,9 @@ pub fn draw(ui: &mut Ui, w: &What) {
                 let b = rect(q.x, q.bottom() - 10.0, q.w, 7.0);
                 let v = 1.0 - d.free as f32 / d.total.max(1) as f32;
                 ui.p.fill(b, 3.5, c.track);
-                ui.p.fill(rect(b.x, b.y, (b.w * v).max(7.0), b.h), 3.5, load_color(&c, v));
+                if d.told() {
+                    ui.p.fill(rect(b.x, b.y, (b.w * v).max(7.0), b.h), 3.5, load_color(&c, v));
+                }
                 ui.spot(r, &name, 16.0, Act::Url(format!("{}:\\", d.letter)));
             }
             a.cut_top(6.0);

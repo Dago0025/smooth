@@ -3,6 +3,25 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.2
+
+### New
+
+- The preview shows web pages (HTML, MHTML) as a browser does, with their scripts. Links lead nowhere, sound is off, and nothing is kept. A button next to
+  *Open* shows the page as it is written, and back.
+- Installers (MSI) show what they would put on the computer before anything is installed: version, publisher, services, shortcuts and files.
+
+### Changed
+
+- The left and right arrows lead to the file before or after in every view. In a list with details they did nothing, and in Arke they could fold a folder or
+  leave for another one.
+- However fast the arrow keys are pressed, or held down, each press counts, in the order of the window the files are in.
+- An arrow key pressed while the preview is still opening is not lost any more.
+- The name of the next file is there at once, and files that are only passed by are not read. This helps most on slow network drives.
+- Previews of other programs that take the keyboard for themselves give it back, and the arrow keys, Space and Escape work in them too.
+- Network drives have the name they have in Explorer, such as the one chosen in MasterFTP. If the server does not tell how much room there is, no number is
+  made up.
+
 ## 0.6.1
 
 Everything of the official 0.6.0, which is below, and:

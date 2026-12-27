@@ -19,6 +19,10 @@ pub enum Kind {
     /// Columns written as text.
     Table,
     Markdown,
+    /// A page as a browser shows it. It is text as well.
+    Web,
+    /// An installer.
+    Installer,
     Text,
     /// Whatever Windows or an installed program can show of it.
     Other,
@@ -49,8 +53,6 @@ const TEXTS: &[&str] = &[
     "xml",
     "xsl",
     "xsd",
-    "html",
-    "htm",
     "css",
     "scss",
     "sass",
@@ -152,6 +154,8 @@ pub fn kind(path: &str, folder: bool, head: &[u8]) -> Kind {
         _ if has(&["pptx", "pptm", "ppsx", "ppsm", "potx"]) => Kind::Slides,
         _ if has(&["csv", "tsv", "tab"]) => Kind::Table,
         _ if has(&["md", "markdown", "mdown", "mkd"]) => Kind::Markdown,
+        _ if has(&["html", "htm", "xhtml", "mhtml", "mht"]) => Kind::Web,
+        _ if e == "msi" => Kind::Installer,
         _ if has(TEXTS) => Kind::Text,
         _ => Kind::Other,
     }
@@ -266,6 +270,19 @@ fn is_full(p: &str) -> bool {
     let b = p.as_bytes();
     p.starts_with(r"\\") || b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')
 }
+/// The address of a file for a browser.
+pub fn url(path: &str) -> String {
+    let p = path.replace('\\', "/");
+    // `\\server\share` has the server where others have nothing.
+    let mut out = String::from(if p.starts_with("//") { "file:" } else { "file:///" });
+    for b in p.bytes() {
+        match b {
+            b if b.is_ascii_alphanumeric() || b"/:-_.~!$&'()*+,;=@".contains(&b) => out.push(b as char),
+            b => out += &format!("%{b:02X}"),
+        }
+    }
+    out
+}
 /// Paths of Windows do not care about capitals or a stroke at the end.
 pub fn same(a: &str, b: &str) -> bool {
     let n = |s: &str| s.trim_end_matches(['\\', '/']).replace('/', "\\").to_lowercase();
@@ -308,10 +325,13 @@ impl Default for Habits {
 
 /// Which keys the preview wants while the keyboard is in the list of files it belongs to. The others go to that list.
 pub const PAGES: u32 = 1;
-/// Left and right as well: to turn pages where the list goes only up and down, or to move in a film.
+/// Left and right: to the file before or after, whatever they do in that list, or to turn pages, or to move in a film.
 pub const ASIDE: u32 = 2;
 pub const PLAYER: u32 = 4;
 pub const ZOOMS: u32 = 8;
+/// A preview made by another program is shown. Such a program may take the keyboard, and would keep the arrow keys, Space
+/// and Escape for itself.
+pub const GUEST: u32 = 16;
 /// A key with what was held along with it, as one number.
 pub fn chord(vk: u16, ctrl: bool, shift: bool) -> u32 {
     vk as u32 | (ctrl as u32) << 16 | (shift as u32) << 17
@@ -321,6 +341,7 @@ pub fn unchord(c: u32) -> (u16, bool, bool) {
 }
 pub fn wants(all: u32, vk: u16, ctrl: bool, shift: bool) -> bool {
     match (vk, ctrl, shift) {
+        (0x25..=0x28 | 0x1b | 0x20, false, false) if all & GUEST != 0 => true,
         // Page up and down, left and right, K, F.
         (0x21 | 0x22, false, false) => all & PAGES != 0,
         (0x25 | 0x27, false, false) => all & ASIDE != 0,
@@ -436,6 +457,16 @@ pub fn clock(seconds: i64) -> String {
 mod tests {
     use super::*;
     #[test]
+    fn addresses() {
+        assert_eq!(url(r"C:\Perché no\a#1 100%.html"), "file:///C:/Perch%C3%A9%20no/a%231%20100%25.html");
+        assert_eq!(url(r"\\nas\siti\index.htm"), "file://nas/siti/index.htm");
+    }
+    #[test]
+    fn keys_a_guest_would_keep() {
+        assert!([0x25, 0x26, 0x27, 0x28, 0x1b, 0x20].iter().all(|k| wants(GUEST, *k, false, false) && !wants(GUEST, *k, true, false)));
+        assert!(!wants(GUEST, 0x22, false, false) && !wants(ASIDE | PAGES, 0x26, false, false));
+    }
+    #[test]
     fn kinds() {
         let k = |p: &str, h: &[u8]| kind(p, false, h);
         assert_eq!(kind(r"C:\a.png", true, b""), Kind::Folder);
@@ -516,7 +547,7 @@ mod tests {
         let pdf = PAGES | ASIDE | ZOOMS;
         assert!(wants(pdf, 0x22, false, false) && wants(pdf, 0x27, false, false) && wants(pdf, 0xbb, true, true));
         // Up and down always go to the list, letters unless something plays, and Shift selects.
-        assert!(!wants(!0, 0x28, false, false) && !wants(pdf, 0x4b, false, false) && !wants(pdf, 0x27, false, true));
+        assert!(!wants(!GUEST, 0x28, false, false) && !wants(pdf, 0x4b, false, false) && !wants(pdf, 0x27, false, true));
         assert!(wants(PLAYER, 0x46, false, false) && !wants(PLAYER, 0x46, true, false) && !wants(0, 0x22, false, false));
     }
     #[test]

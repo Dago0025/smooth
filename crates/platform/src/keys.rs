@@ -413,7 +413,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     // Asked only for these keys, and answered without waiting for anybody.
                     files: look && vk == VK_SPACE && crate::look::in_files(),
                     looking: look && matches!(vk, VK_ESCAPE | VK_TAB) && crate::look::in_front(owner),
-                    wants: if look && owner != 0 && crate::look::in_front(owner) { crate::look::wanted() } else { 0 },
+                    wants: if look && owner != 0 { crate::look::wanted(owner) } else { 0 },
                 };
                 let v = STATE.with_borrow_mut(|(m, post)| {
                     let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
