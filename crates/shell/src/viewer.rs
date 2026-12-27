@@ -531,7 +531,13 @@ impl Show {
 }
 impl Drop for Media {
     fn drop(&mut self) {
-        let _ = self.player.Close();
+        let _ = self.player.Pause();
+        // Closing waits for the threads that draw the film, and now and then those wait for this one.
+        let (player, surface) = (self.player.clone(), self.film.take().map(|f| f.1));
+        look::thread("media-end", move || {
+            let _ = player.Close();
+            drop(surface);
+        });
     }
 }
 impl Drop for View {
