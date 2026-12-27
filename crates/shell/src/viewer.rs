@@ -1535,6 +1535,11 @@ impl Viewer {
         }
     }
     fn close(&mut self) {
+        // Whatever other programs and the parts of Windows for films take to let go, nothing of this stays behind.
+        look::thread("end", || {
+            std::thread::sleep(Duration::from_secs(2));
+            let _ = unsafe { TerminateProcess(GetCurrentProcess(), 0) };
+        });
         // At once; what takes time to let go comes after.
         unsafe {
             look::want(self.window, 0);
