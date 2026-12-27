@@ -155,9 +155,34 @@ fn disarm(html: &str) -> String {
         let name = rest.bytes().take_while(|b| b.is_ascii_alphanumeric()).count();
         if ["link", "meta", "base", "script", "iframe", "frame", "object", "embed"].iter().any(|t| rest[..name].eq_ignore_ascii_case(t)) {
             out += "x-";
+        } else if ["a", "area"].iter().any(|t| rest[..name].eq_ignore_ascii_case(t)) {
+            // Links open another window, which there is not. One that opens in place would leave nothing of the letter.
+            let end = tag(rest);
+            let lower = rest[..end].to_ascii_lowercase();
+            let mut from = 0;
+            for (i, _) in lower.match_indices("target") {
+                out += &rest[from..i];
+                out += "x-";
+                from = i;
+            }
+            out += &rest[from..end];
+            rest = &rest[end..];
         }
     }
     out + rest
+}
+/// How long a tag is. What is in quotes does not end it.
+fn tag(s: &str) -> usize {
+    let mut quote = None;
+    for (i, b) in s.bytes().enumerate() {
+        match (quote, b) {
+            (None, b'>') => return i,
+            (None, b'"' | b'\'') => quote = Some(b),
+            (Some(q), b) if b == q => quote = None,
+            _ => {}
+        }
+    }
+    s.len()
 }
 /// Whether a picture or a style comes from a server.
 fn remote(html: &str) -> bool {
@@ -194,7 +219,7 @@ impl Mail {
                 ":root{{color-scheme:{scheme}}}body{{background:{back};color:{ink};font:14px 'Segoe UI',sans-serif;margin:16px 22px;overflow-wrap:break-word}}\
                  pre{{font:inherit;white-space:pre-wrap;margin:0 0 1em}}img{{max-width:100%}}"
             );
-            return Some((page(), format!("<!doctype html><style>{css}</style>{}", self.html).into_bytes()));
+            return Some((page(), format!("<!doctype html><base target=_blank><style>{css}</style>{}", self.html).into_bytes()));
         }
         let (kind, b) = self.pictures.get(url.strip_prefix(HOME)?.parse::<usize>().ok()?)?;
         Some((kind.clone(), b.clone()))
@@ -306,6 +331,12 @@ mod tests {
         for no in ["https://mail.invalid/1", "https://mail.invalid/x", "https://spy.example/1.gif", "https://mail.invalid.example/0"] {
             assert!(m.answer(no, &style(), "", |_| String::new()).is_none(), "{no}");
         }
+    }
+    #[test]
+    fn links_lead_nowhere() {
+        assert_eq!(disarm("<a href='a>b' TARGET=_self>x</a> target <abbr target=1><AREA target=_top>"), "<a href='a>b' x-TARGET=_self>x</a> target <abbr target=1><AREA x-target=_top>");
+        // Never closed.
+        assert_eq!(disarm("<a href=\"è target"), "<a href=\"è x-target");
     }
     #[test]
     fn a_plain_letter() {
