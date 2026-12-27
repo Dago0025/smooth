@@ -247,6 +247,12 @@ impl Ask {
     /// One line: `Toggle|C:\a file.txt`, `Switch|…` or `Close`.
     pub fn read(line: &str) -> Option<Ask> {
         let line = line.trim_start_matches('\u{feff}').trim_end_matches(['\r', '\n', '\0']);
+        // The whole setting for the program, in the place of the message that says what is selected now. Arke sends it as it
+        // is, and the first setting never comes like this.
+        if line.starts_with("pipe:") {
+            let path = line.split_once("Toggle|")?.1.split(" || ").next()?.trim_end();
+            return is_full(path).then(|| Ask::Switch(path.into()));
+        }
         let (what, path) = line.split_once('|').unwrap_or((line, ""));
         let full = || is_full(path).then(|| path.to_string());
         match what.trim() {
@@ -530,6 +536,10 @@ mod tests {
         let message = message.split_once(" || ").unwrap().0.replace("{file}", r"C:\a b.txt");
         assert_eq!(Ask::read(&message), Some(Ask::Toggle(r"C:\a b.txt".into())));
         assert_eq!(Ask::read(&switch.replace("{file}", r"C:\c")), Some(Ask::Switch(r"C:\c".into())));
+        // The first one pasted into both places.
+        let twice = program.replace("{sid}", "S-1-5-21").replace("{file}", r"C:\a (b)\c d.txt");
+        assert_eq!(Ask::read(&format!("{twice}\r\n")), Some(Ask::Switch(r"C:\a (b)\c d.txt".into())));
+        assert_eq!(Ask::read(r"pipe:\\.\pipe\x Toggle|a.txt"), None);
     }
     #[test]
     fn sizes() {

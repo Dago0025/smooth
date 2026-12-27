@@ -3,6 +3,13 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.4
+
+### Fixed
+
+- In Arke, the preview stayed at the first file if the line for *Preview program* had been pasted into *Message on selection change* as well. It is understood
+  now.
+
 ## 0.6.3
 
 ### New
