@@ -1,6 +1,7 @@
 //! The keys the shell answers instead of Windows. The hook has a thread to itself: whatever the
 //! rest of the program does, typing stays immediate.
 use crate::Post;
+use smooth_core::look::{chord, wants};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering::Relaxed};
 use windows::Win32::Foundation::*;
@@ -35,6 +36,8 @@ pub enum Key {
     LookAway,
     /// Tab while it is open: the keyboard goes there.
     LookIn,
+    /// A key the preview wants for what it shows, as `core::look::chord` writes it.
+    LookPress(u32),
 }
 
 pub static WIN: AtomicBool = AtomicBool::new(false);
@@ -95,6 +98,8 @@ struct On {
     files: bool,
     /// The preview is open, and belongs to the window with the keyboard.
     looking: bool,
+    /// The keys it wants then, see `core::look::wants`.
+    wants: u32,
 }
 /// How long after a letter a space still belongs to the name being typed, in milliseconds.
 const NAME: u32 = 1000;
@@ -155,7 +160,12 @@ impl Machine {
     fn look(&mut self, vk: u16, down: bool, time: u32, on: &On) -> Verdict {
         let v = VIRTUAL_KEY(vk);
         let first = down && !self.down[vk as usize & 255];
-        let plain = !self.win && !self.alt && !self.shift && ![VK_LCONTROL, VK_RCONTROL].iter().any(|k| self.down[k.0 as usize]);
+        let ctrl = [VK_LCONTROL, VK_RCONTROL].iter().any(|k| self.down[k.0 as usize]);
+        let plain = !self.win && !self.alt && !self.shift && !ctrl;
+        if down && !self.win && !self.alt && wants(on.wants, vk, ctrl, self.shift) {
+            // Held down it goes on: page after page.
+            return Verdict { swallow: true, mask: false, key: Some(Key::LookPress(chord(vk, ctrl, self.shift))) };
+        }
         if first && plain && on.looking && v == VK_ESCAPE {
             return Verdict { swallow: true, mask: false, key: Some(Key::LookAway) };
         }
@@ -293,6 +303,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
                 let vk = VIRTUAL_KEY(k.vkCode as u16);
                 let look = down && LOOK.load(Relaxed);
+                let owner = LOOKING.load(Relaxed);
                 let on = On {
                     win: WIN.load(Relaxed),
                     alt_tab: ALT_TAB.load(Relaxed),
@@ -301,7 +312,8 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                     switching: SWITCHING.load(Relaxed),
                     // Asked only for these keys, and answered without waiting for anybody.
                     files: look && vk == VK_SPACE && crate::look::in_files(),
-                    looking: look && matches!(vk, VK_ESCAPE | VK_TAB) && crate::look::in_front(LOOKING.load(Relaxed)),
+                    looking: look && matches!(vk, VK_ESCAPE | VK_TAB) && crate::look::in_front(owner),
+                    wants: if look && owner != 0 && crate::look::in_front(owner) { crate::look::wanted() } else { 0 },
                 };
                 let v = STATE.with_borrow_mut(|(m, post)| {
                     let held = |v: VIRTUAL_KEY| GetAsyncKeyState(v.0 as i32) < 0;
@@ -380,7 +392,7 @@ pub fn stop() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, switching: false, files: false, looking: false };
+    const ALL: On = On { win: true, alt_tab: true, volume: true, clips: true, switching: false, files: false, looking: false, wants: 0 };
     fn run(m: &mut Machine, on: &On, keys: &[(u16, bool)]) -> Vec<Verdict> {
         keys.iter().map(|k| m.step(k.0, k.1, on)).collect()
     }
@@ -471,6 +483,23 @@ mod tests {
         assert_eq!(run(&mut Machine::default(), &looking, &[(ALT, true), (TAB, true)])[1].key, Some(Key::Switch(false)));
     }
     #[test]
+    fn the_preview_gets_what_it_wants() {
+        use smooth_core::look::{ASIDE, PAGES, ZOOMS};
+        let on = On { looking: true, wants: PAGES | ASIDE | ZOOMS, ..ALL };
+        let mut m = Machine::default();
+        let v = run(&mut m, &on, &[(VK_NEXT.0, true), (VK_NEXT.0, true), (VK_NEXT.0, false)]);
+        assert_eq!(v[1], Verdict { swallow: true, mask: false, key: Some(Key::LookPress(VK_NEXT.0 as u32)) }, "held down it goes on");
+        assert!(v[2].swallow && v[2].key.is_none());
+        assert_eq!(m.step(VK_DOWN.0, true, &on), Verdict::default(), "the list moves");
+        let v = run(&mut m, &on, &[(VK_LCONTROL.0, true), (VK_OEM_PLUS.0, true), (VK_OEM_PLUS.0, false), (VK_LCONTROL.0, false)]);
+        assert_eq!(v[1].key, Some(Key::LookPress(chord(VK_OEM_PLUS.0, true, false))));
+        assert!(!v[0].swallow && !v[3].swallow);
+        // Not while there is no preview, nor with Win.
+        assert_eq!(m.step(VK_NEXT.0, true, &ALL), Verdict::default());
+        m.step(VK_NEXT.0, false, &ALL);
+        assert_eq!(run(&mut m, &on, &[(LWIN, true), (VK_RIGHT.0, true)])[1], Verdict::default());
+    }
+    #[test]
     fn releases_follow_their_presses() {
         const CTRL: u16 = VK_LCONTROL.0;
         const W: u16 = 0x57;
@@ -497,7 +526,7 @@ mod tests {
     }
     #[test]
     fn everything_off_changes_nothing() {
-        let off = On { win: false, alt_tab: false, volume: false, clips: false, switching: false, files: false, looking: false };
+        let off = On { win: false, alt_tab: false, volume: false, clips: false, switching: false, files: false, looking: false, wants: 0 };
         let v = run(&mut Machine::default(), &off, &[(LWIN, true), (0x31, true), (0x56, true), (LWIN, false), (ALT, true), (TAB, true), (ALT, false), (VK_VOLUME_UP.0, true)]);
         assert!(v.iter().all(|v| *v == Verdict::default()));
     }

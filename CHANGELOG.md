@@ -3,6 +3,23 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.5.4
+
+### New
+
+- The preview shows textures of games (DDS): BC1 to BC7, with and without alpha, in any size, with the format and the number of mipmaps next to the name.
+- The preview looks and works like the one built into Arke. It opens at one size and keeps it from file to file; what you drag it to stays,
+  and a double click on an edge brings the usual size back. At the bottom are the keys that work, and which file of how many this is.
+- A click on a picture shows it in its real size, around the place that was clicked, and another one all of it again. The button in the corner says how
+  large it is shown.
+- PDF files are shown page by page. The wheel, Page Up and Page Down and the buttons at the bottom turn the pages, and in presentations too; the left and
+  right arrows do so where files are listed below each other.
+- Ctrl with the wheel, or with + and −, makes text and pages larger; Ctrl+0 brings the usual size back.
+- Films and music: K plays and pauses, the left and right arrows go five seconds back and on, F or a double click fills the screen, and there is a slider for
+  the volume, which is remembered.
+- These keys work while the keyboard is still in the list of files. Up and down always go to another file.
+- A button opens the file with a program of your choice (Ctrl+Shift+Enter).
+
 ## 0.5.3
 
 ### New

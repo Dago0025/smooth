@@ -58,6 +58,18 @@ pub fn in_front(owner: isize) -> bool {
 pub fn front() -> isize {
     unsafe { id(GetForegroundWindow()) }
 }
+const WANTS: PCWSTR = w!("Smooth.Look.Wants");
+/// The class of the window of the preview.
+pub const PREVIEW: PCWSTR = w!("SmoothLook");
+/// The preview says which keys it wants, on its window, where the keyboard hook can read it without asking anybody.
+pub fn want(window: isize, keys: u32) {
+    unsafe {
+        let _ = SetPropW(hwnd(window), WANTS, Some(HANDLE(keys as usize as _)));
+    }
+}
+pub fn wanted() -> u32 {
+    unsafe { FindWindowW(PREVIEW, None).map_or(0, |h| GetPropW(h, WANTS).0 as usize as u32) }
+}
 /// Whether it is Explorer whose window this is, which can be asked what is selected.
 pub fn is_explorer(owner: isize) -> bool {
     let c = class(hwnd(owner));
@@ -100,12 +112,40 @@ pub fn step(owner: isize, path: &str, by: i32) -> Option<Option<String>> {
         }
     }
 }
-/// The file `by` places further in the same folder, by name.
-pub fn neighbour(path: &str, by: i32) -> Option<String> {
+/// Where a file is among those around it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub at: usize,
+    pub of: usize,
+    /// They lie next to each other, so left and right lead from one to the next.
+    pub aside: bool,
+}
+pub fn place(owner: isize, path: &str) -> Option<Place> {
+    let there = || unsafe {
+        let view = files_of(owner)?;
+        let i = view.GetFocusedItem().ok()?;
+        if !smooth_core::look::same(&nth(&view, i)?, path) {
+            return None;
+        }
+        let how = view.GetCurrentViewMode().ok()? as i32;
+        Some(Place { at: i as usize, of: view.ItemCount(SVGIO_ALLVIEW).ok()? as usize, aside: how != FVM_DETAILS.0 && how != FVM_CONTENT.0 })
+    };
+    is_explorer(owner).then(there).flatten().or_else(|| {
+        let (_, all, i) = around(path)?;
+        Some(Place { at: i, of: all.len(), aside: false })
+    })
+}
+/// The folder of a file, what is in it, and which of it the file is.
+fn around(path: &str) -> Option<(&std::path::Path, Vec<Item>, usize)> {
     let p = std::path::Path::new(path);
     let (dir, name) = (p.parent()?, p.file_name()?.to_string_lossy());
     let (all, _) = folder(&dir.to_string_lossy(), usize::MAX).ok()?;
     let i = all.iter().position(|i| i.name.eq_ignore_ascii_case(&name))?;
+    Some((dir, all, i))
+}
+/// The file `by` places further in the same folder, by name.
+pub fn neighbour(path: &str, by: i32) -> Option<String> {
+    let (dir, all, i) = around(path)?;
     let to = all.get(usize::try_from(i as i64 + by as i64).ok()?)?;
     Some(dir.join(&to.name).to_string_lossy().into_owned())
 }

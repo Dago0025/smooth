@@ -5,6 +5,7 @@ pub mod charts;
 pub mod codes;
 pub mod config;
 pub mod date;
+pub mod dds;
 pub mod edit;
 pub mod feeds;
 pub mod google;

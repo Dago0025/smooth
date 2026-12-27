@@ -142,7 +142,7 @@ pub fn kind(path: &str, folder: bool, head: &[u8]) -> Kind {
     match () {
         _ if e == "svg" => Kind::Vector,
         _ if e == "pdf" || head.starts_with(b"%PDF-") => Kind::Pdf,
-        _ if has(PICTURES) => Kind::Picture,
+        _ if has(PICTURES) || head.starts_with(b"DDS ") => Kind::Picture,
         _ if has(VIDEOS) => Kind::Video,
         _ if has(SOUNDS) => Kind::Sound,
         _ if has(ARCHIVES) => Kind::Archive,
@@ -223,6 +223,8 @@ pub enum Ask {
     Switch(String),
     /// Take the keyboard.
     Focus,
+    /// A key it wants was pressed elsewhere (see `chord`).
+    Key(u32),
     Close,
 }
 impl Ask {
@@ -235,6 +237,7 @@ impl Ask {
             "Toggle" => full().map(Ask::Toggle),
             "Switch" => full().map(Ask::Switch),
             "Focus" => Some(Ask::Focus),
+            "Key" => path.parse().ok().map(Ask::Key),
             "Close" => Some(Ask::Close),
             _ => None,
         }
@@ -244,6 +247,7 @@ impl Ask {
             Ask::Toggle(p) => format!("Toggle|{p}"),
             Ask::Switch(p) => format!("Switch|{p}"),
             Ask::Focus => "Focus".into(),
+            Ask::Key(k) => format!("Key|{k}"),
             Ask::Close => "Close".into(),
         }
     }
@@ -269,13 +273,65 @@ pub fn pipe(sid: &str) -> String {
     format!("Smooth.Look.{sid}")
 }
 
-/// The size of a window for content of `w`×`h`, with `bar` more on top, on a screen with that much room. Shrinks, never
-/// enlarges, and does not get smaller than is useful.
-pub fn fit(w: f32, h: f32, bar: f32, room: (f32, f32)) -> (f32, f32) {
-    let max = ((room.0 * 0.82).floor(), (room.1 * 0.86).floor() - bar);
-    let k = (max.0 / w.max(1.0)).min(max.1 / h.max(1.0)).min(1.0);
-    let (lw, lh) = (420f32.min(max.0), 240f32.min(max.1));
-    ((w * k).round().clamp(lw, max.0), (h * k).round().clamp(lh, max.1) + bar)
+/// The size of the preview on a screen of that size: most of it, but not more than is good to look at. What the user
+/// has dragged it to goes first, as long as there is room.
+pub fn card(room: (f32, f32), own: (Option<f32>, Option<f32>)) -> (f32, f32) {
+    let side = |all: f32, most: f32, least: f32, own: Option<f32>| {
+        let free = (all - (all * 0.06).max(24.0) * 2.0).max(1.0);
+        own.map_or(free.min(most), |o| o.max(least).min(free)).round()
+    };
+    (side(room.0, 1280.0, 420.0, own.0), side(room.1, 960.0, 280.0, own.1))
+}
+/// What the preview remembers from one time to the next.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Habits {
+    pub w: Option<f32>,
+    pub h: Option<f32>,
+    pub volume: f64,
+    pub muted: bool,
+}
+impl Default for Habits {
+    fn default() -> Self {
+        Habits { w: None, h: None, volume: 1.0, muted: false }
+    }
+}
+
+/// Which keys the preview wants while the keyboard is in the list of files it belongs to. The others go to that list.
+pub const PAGES: u32 = 1;
+/// Left and right as well: to turn pages where the list goes only up and down, or to move in a film.
+pub const ASIDE: u32 = 2;
+pub const PLAYER: u32 = 4;
+pub const ZOOMS: u32 = 8;
+/// A key with what was held along with it, as one number.
+pub fn chord(vk: u16, ctrl: bool, shift: bool) -> u32 {
+    vk as u32 | (ctrl as u32) << 16 | (shift as u32) << 17
+}
+pub fn unchord(c: u32) -> (u16, bool, bool) {
+    (c as u16, c >> 16 & 1 == 1, c >> 17 & 1 == 1)
+}
+pub fn wants(all: u32, vk: u16, ctrl: bool, shift: bool) -> bool {
+    match (vk, ctrl, shift) {
+        // Page up and down, left and right, K, F.
+        (0x21 | 0x22, false, false) => all & PAGES != 0,
+        (0x25 | 0x27, false, false) => all & ASIDE != 0,
+        (0x4b | 0x46, false, false) => all & PLAYER != 0,
+        // Ctrl with plus, minus and zero, also those of the number pad. On some keyboards plus needs Shift.
+        (0xbb | 0x6b | 0xbd | 0x6d | 0x30 | 0x60, true, _) => all & ZOOMS != 0,
+        _ => false,
+    }
+}
+
+/// How large text and pages can be shown, and the usual one.
+const SIZES: [f32; 10] = [0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
+/// One size further, or back to the usual one.
+pub fn resize(now: f32, by: i32) -> f32 {
+    let i = SIZES.iter().position(|s| *s >= now - 0.001).unwrap_or(SIZES.len() - 1) as i32;
+    if by == 0 {
+        1.0
+    } else {
+        SIZES[(i + by).clamp(0, SIZES.len() as i32 - 1) as usize]
+    }
 }
 
 /// The size a drawing asks for: its own, or else that of its `viewBox`.
@@ -317,12 +373,6 @@ pub fn svg_size(s: &str) -> Option<(f32, f32)> {
     })
 }
 
-/// The same for what has no shape of its own, such as text: each side by itself.
-pub fn room(w: f32, h: f32, bar: f32, room: (f32, f32)) -> (f32, f32) {
-    let max = ((room.0 * 0.82).floor(), (room.1 * 0.86).floor() - bar);
-    fit(w.min(max.0), h.min(max.1), bar, room)
-}
-
 /// Where a picture is and how large, after turning the wheel at a point.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Zoom {
@@ -338,14 +388,21 @@ impl Default for Zoom {
     }
 }
 impl Zoom {
-    /// Larger or smaller, with the point `at` (from the middle of the view) staying where it is.
-    pub fn at(self, factor: f32, at: (f32, f32)) -> Zoom {
-        let by = (self.by * factor).clamp(1.0, 32.0);
+    /// Larger or smaller, at most `most`, with the point `at` (from the middle of the view) staying where it is.
+    pub fn at(self, factor: f32, at: (f32, f32), most: f32) -> Zoom {
+        let by = (self.by * factor).clamp(1.0, most.max(1.0));
         if by < 1.01 {
             return Zoom::default();
         }
         let k = by / self.by;
         Zoom { by, x: at.0 - (at.0 - self.x) * k, y: at.1 - (at.1 - self.y) * k }
+    }
+    /// A click: from what fits to the real size, `real` times as large, with the point `at` in the middle; or back.
+    pub fn toggled(self, real: f32, at: (f32, f32)) -> Zoom {
+        if self.by > 1.0 || real < 1.01 {
+            return Zoom::default();
+        }
+        Zoom { by: real, x: -at.0 * real, y: -at.1 * real }
     }
     /// Moved, but not further than the edge: `shown` is the size at 1, `view` the room.
     pub fn moved(self, dx: f32, dy: f32, shown: (f32, f32), view: (f32, f32)) -> Zoom {
@@ -374,6 +431,7 @@ mod tests {
         let k = |p: &str, h: &[u8]| kind(p, false, h);
         assert_eq!(kind(r"C:\a.png", true, b""), Kind::Folder);
         assert_eq!([k(r"C:\A.JPG", b""), k(r"C:\a.svg", b"<svg"), k(r"C:\a.pdf", b""), k(r"C:\a", b"%PDF-1.7")], [Kind::Picture, Kind::Vector, Kind::Pdf, Kind::Pdf]);
+        assert_eq!([k(r"C:\a.dds", b""), k(r"C:\texture", b"DDS |")], [Kind::Picture; 2]);
         assert_eq!([k(r"C:\a.PPTX", b"PK"), k(r"C:\a.csv", b""), k(r"C:\README.md", b"")], [Kind::Slides, Kind::Table, Kind::Markdown]);
         assert_eq!([k(r"C:\a.mkv", b""), k(r"C:\a.flac", b""), k(r"C:\a.tar.gz", b"")], [Kind::Video, Kind::Sound, Kind::Archive]);
         assert_eq!(
@@ -409,7 +467,7 @@ mod tests {
         for bad in ["", "Toggle", "Toggle|", "Toggle|a.txt", "Open|C:\\a", "Toggle|http://a", "Toggle|C:"] {
             assert_eq!(Ask::read(bad), None, "{bad}");
         }
-        for a in [Ask::Toggle("C:\\a".into()), Ask::Switch("D:\\".into()), Ask::Focus, Ask::Close] {
+        for a in [Ask::Toggle("C:\\a".into()), Ask::Switch("D:\\".into()), Ask::Focus, Ask::Key(0x1_00bb), Ask::Close] {
             assert_eq!(Ask::read(&a.line()), Some(a));
         }
         assert!(same("c:\\A\\", "C:/a") && !same("C:\\a", "C:\\b"));
@@ -426,14 +484,25 @@ mod tests {
     }
     #[test]
     fn sizes() {
-        let room = (1920.0, 1040.0);
-        assert_eq!(fit(800.0, 600.0, 44.0, room), (800.0, 644.0));
-        let (w, h) = fit(6000.0, 4000.0, 44.0, room);
-        assert!(w <= 1575.0 && h <= 895.0 && ((w / (h - 44.0)) - 1.5).abs() < 0.01);
-        assert_eq!(fit(16.0, 16.0, 44.0, room), (420.0, 284.0));
-        assert_eq!(super::room(860.0, 5000.0, 44.0, room), (860.0, 894.0), "text stays as wide as it is");
-        let small = fit(5000.0, 10.0, 44.0, (300.0, 200.0));
-        assert!(small.0 <= 300.0 && small.1 <= 200.0);
+        assert_eq!(card((1920.0, 1080.0), (None, None)), (1280.0, 950.0));
+        assert_eq!(card((3840.0, 2160.0), (None, None)), (1280.0, 960.0));
+        assert_eq!(card((1280.0, 720.0), (None, None)), (1126.0, 634.0));
+        // Dragged larger than the usual most, smaller than is useful, and beyond the screen.
+        assert_eq!(card((1920.0, 1080.0), (Some(1500.0), Some(10.0))), (1500.0, 280.0));
+        assert_eq!(card((800.0, 600.0), (Some(5000.0), None)), (704.0, 528.0));
+    }
+    #[test]
+    fn sizes_of_text() {
+        assert_eq!([resize(1.0, 1), resize(1.0, -1), resize(3.0, 1), resize(0.75, -1), resize(2.0, 0)], [1.1, 0.9, 3.0, 0.75, 1.0]);
+    }
+    #[test]
+    fn keys_from_elsewhere() {
+        assert_eq!(unchord(chord(0xbb, true, false)), (0xbb, true, false));
+        let pdf = PAGES | ASIDE | ZOOMS;
+        assert!(wants(pdf, 0x22, false, false) && wants(pdf, 0x27, false, false) && wants(pdf, 0xbb, true, true));
+        // Up and down always go to the list, letters unless something plays, and Shift selects.
+        assert!(!wants(!0, 0x28, false, false) && !wants(pdf, 0x4b, false, false) && !wants(pdf, 0x27, false, true));
+        assert!(wants(PLAYER, 0x46, false, false) && !wants(PLAYER, 0x46, true, false) && !wants(0, 0x22, false, false));
     }
     #[test]
     fn drawings() {
@@ -443,9 +512,15 @@ mod tests {
     }
     #[test]
     fn the_point_under_the_pointer_stays() {
-        let z = Zoom::default().at(2.0, (100.0, -50.0));
+        let z = Zoom::default().at(2.0, (100.0, -50.0), 16.0);
         assert_eq!((z.by, z.x, z.y), (2.0, -100.0, 50.0));
-        assert_eq!(z.at(0.4, (3.0, 3.0)), Zoom::default());
+        assert_eq!(z.at(0.4, (3.0, 3.0), 16.0), Zoom::default());
+        assert_eq!(z.at(100.0, (0.0, 0.0), 16.0).by, 16.0);
+        // A click brings what was clicked to the middle, the next one everything back.
+        let c = Zoom::default().toggled(4.0, (10.0, -20.0));
+        assert_eq!((c.by, c.x, c.y), (4.0, -40.0, 80.0));
+        assert_eq!(c.toggled(4.0, (0.0, 0.0)), Zoom::default());
+        assert_eq!(Zoom::default().toggled(1.0, (5.0, 5.0)), Zoom::default());
         let m = z.moved(-1e4, 1e4, (400.0, 100.0), (400.0, 300.0));
         assert_eq!((m.x, m.y), (-200.0, 0.0));
     }

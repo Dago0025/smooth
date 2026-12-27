@@ -1005,6 +1005,7 @@ impl App {
             }
             Key::Look => crate::look::want(crate::look::Want::Space),
             Key::LookIn => crate::look::want(crate::look::Want::In),
+            Key::LookPress(k) => crate::look::want(crate::look::Want::Press(k)),
             Key::LookAway => crate::look::want(crate::look::Want::Away),
             Key::Switch(back) => {
                 if self.st.switch.is_empty() {

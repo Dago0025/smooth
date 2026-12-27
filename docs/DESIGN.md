@@ -136,8 +136,15 @@ Explorer, and those may hang or crash. If it does not answer within one and a ha
 The hook asks where the keyboard is only when Space is pressed: in a list of files of Explorer or the desktop, and not where a name is being changed. A space
 right after a letter belongs to a name being typed. Explorer gets the key as well; only the Escape that closes the preview is kept from it.
 
-The preview does not take the keyboard, so the arrow keys go on choosing files in the window it belongs to. While it is open it looks there five times a
+The preview does not take the keyboard, so the arrow keys go on choosing files in the window it belongs to. It says on its window which other keys it
+can use for what it shows (`core::look::wants`), and the hook sends it those instead of giving them to the list. While it is open it looks there five times a
 second for what is selected. A click into the text takes the keyboard, to copy from there; other clicks do not.
+
+It is laid out like Quick Look of Arke, down to the greys and the keys, so that there is one way to look into a file and not two. Only the look and the
+behaviour are the same: Arke is under the AGPL, and none of its code is in here. What the preview remembers (its size, the volume) is in `look.json`, as
+the settings are the bar's to write.
+
+Textures of games (`core/dds.rs`) are unpacked here, as Windows reads only three of their formats.
 
 Other programs ask through the pipe `\\.\pipe\Smooth.Look.<SID of the user>`, one line of UTF-8 per connection:
 
