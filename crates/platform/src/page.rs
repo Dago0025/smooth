@@ -1,15 +1,17 @@
 //! A web page in a window of ours, drawn by the browser that is part of Windows (WebView2). It is for looking at a file: the
 //! page may run its scripts, as it would be empty otherwise in many cases, but it cannot lead anywhere else, open windows,
-//! save files or ask for anything, and nothing of it is kept.
+//! save files or ask for anything, and nothing of it is kept. Pages that are made here, for letters, run no scripts and get
+//! nothing from anywhere but here.
 use crate::util::{data_dir, hwnd};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::*;
-use windows::core::{Interface, Result, HSTRING, PCWSTR, PWSTR};
+use windows::core::{w, Interface, Result, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 thread_local! {
@@ -17,11 +19,20 @@ thread_local! {
     static BROWSER: RefCell<Option<ICoreWebView2Environment>> = const { RefCell::new(None) };
 }
 
+/// What belongs to an address: its type, and the bytes.
+pub type Answer = Box<dyn Fn(&str) -> Option<(String, Vec<u8>)>>;
+pub enum What {
+    /// The address of a file.
+    File(String),
+    /// Something made here: where it seems to be, and what every answer says about it as well.
+    Made { home: &'static str, rules: &'static str, answer: Answer },
+}
+
 pub struct Page {
     inner: Rc<Inner>,
 }
 struct Inner {
-    url: String,
+    what: What,
     /// The window it is in, and the one that gets the keys the page has no use for.
     host: isize,
     keys: isize,
@@ -34,10 +45,10 @@ struct Inner {
 }
 
 impl Page {
-    /// Show an address in the window `host`. `done` is called once: `true` when there is something to see, `false` if there
+    /// Show a page in the window `host`. `done` is called once: `true` when there is something to see, `false` if there
     /// is no such browser. The keys that choose files go to the window `keys`.
-    pub fn show(url: String, host: isize, keys: isize, zoom: f64, done: impl Fn(bool) + 'static) -> Page {
-        let inner = Rc::new(Inner { url, host, keys, zoom: Cell::new(zoom), page: RefCell::new(None), gone: Cell::new(false), done: Box::new(done) });
+    pub fn show(what: What, host: isize, keys: isize, zoom: f64, done: impl Fn(bool) + 'static) -> Page {
+        let inner = Rc::new(Inner { what, host, keys, zoom: Cell::new(zoom), page: RefCell::new(None), gone: Cell::new(false), done: Box::new(done) });
         let to = inner.clone();
         let begin = move |e: &ICoreWebView2Environment| {
             if open(e, &to).is_err() {
@@ -80,7 +91,9 @@ impl Page {
     }
     /// So many windows further down; without end to the first or the last line.
     pub fn scroll(&self, by: f32) {
-        let to = if by.is_finite() { format!("scrollBy(0,innerHeight*{by})") } else { format!("scrollTo(0,{})", if by < 0.0 { "0" } else { "document.documentElement.scrollHeight" }) };
+        let to = if by.is_finite() { format!("w.scrollBy(0,w.innerHeight*{by})") } else { format!("w.scrollTo(0,{})", if by < 0.0 { "0" } else { "w.document.documentElement.scrollHeight" }) };
+        // A letter is in a frame below its head.
+        let to = if matches!(self.inner.what, What::Made { .. }) { format!("(w=>{{{to}}})(frames[0]||window)") } else { format!("(w=>{{{to}}})(window)") };
         if let Some(v) = self.inner.page.borrow().as_ref().and_then(|c| unsafe { c.CoreWebView2() }.ok()) {
             let _ = unsafe { v.ExecuteScript(&HSTRING::from(to), None) };
         }
@@ -164,6 +177,32 @@ fn set_up(c: &ICoreWebView2Controller, inner: &Rc<Inner>) -> Result<()> {
             v.SetIsMuted(true)?;
         }
         let mut t = 0i64;
+        if let What::Made { .. } = inner.what {
+            s.SetIsScriptEnabled(false)?;
+            v.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
+            // Weak, as the page holds on to this and is held by `inner`.
+            let from = Rc::downgrade(inner);
+            v.add_WebResourceRequested(
+                &WebResourceRequestedEventHandler::create(Box::new(move |_, a| {
+                    let (Some(a), Some(e)) = (a, BROWSER.with_borrow(|b| b.clone())) else { return Ok(()) };
+                    let ask = a.Request()?;
+                    let url = owned(|p| ask.Uri(p));
+                    let from = from.upgrade();
+                    let Some(What::Made { rules, answer, .. }) = from.as_ref().map(|i| &i.what) else { return Ok(()) };
+                    let page = url.split('#').next().unwrap_or_default();
+                    // Whatever is not ours gets an answer too, or it would be looked for on the web.
+                    let r = match answer(page) {
+                        Some((kind, b)) => e.CreateWebResourceResponse(SHCreateMemStream(Some(&b)).as_ref(), 200, w!("OK"), &HSTRING::from(format!("Content-Type: {kind}\r\n{rules}")))?,
+                        None => e.CreateWebResourceResponse(None, 403, w!("Forbidden"), &HSTRING::from(*rules))?,
+                    };
+                    a.SetResponse(&r)
+                })),
+                &mut t,
+            )?;
+            // The frame is filled once. Links in it lead nowhere.
+            let filled = Cell::new(false);
+            v.add_FrameNavigationStarting(&NavigationStartingEventHandler::create(Box::new(move |_, a| a.map_or(Ok(()), |a| a.SetCancel(filled.replace(true))))), &mut t)?;
+        }
         // Only the file itself, and places within it.
         let first: RefCell<Option<String>> = RefCell::new(None);
         v.add_NavigationStarting(
@@ -227,6 +266,9 @@ fn set_up(c: &ICoreWebView2Controller, inner: &Rc<Inner>) -> Result<()> {
         fit(c, inner.host);
         c.SetZoomFactor(inner.zoom.get())?;
         c.SetIsVisible(true)?;
-        v.Navigate(&HSTRING::from(inner.url.as_str()))
+        v.Navigate(&HSTRING::from(match &inner.what {
+            What::File(url) => url.as_str(),
+            What::Made { home, .. } => home,
+        }))
     }
 }

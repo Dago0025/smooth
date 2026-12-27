@@ -23,6 +23,8 @@ pub enum Kind {
     Web,
     /// An installer.
     Installer,
+    /// An e-mail that was saved.
+    Mail,
     Text,
     /// Whatever Windows or an installed program can show of it.
     Other,
@@ -156,6 +158,7 @@ pub fn kind(path: &str, folder: bool, head: &[u8]) -> Kind {
         _ if has(&["md", "markdown", "mdown", "mkd"]) => Kind::Markdown,
         _ if has(&["html", "htm", "xhtml", "mhtml", "mht"]) => Kind::Web,
         _ if e == "msi" => Kind::Installer,
+        _ if e == "eml" => Kind::Mail,
         _ if has(TEXTS) => Kind::Text,
         _ => Kind::Other,
     }
