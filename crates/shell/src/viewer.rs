@@ -15,6 +15,7 @@ use smooth_core::date::Date;
 use smooth_core::dds;
 use smooth_core::i18n::{self, long_date, plural, tr};
 use smooth_core::look::{self as rules, card, clock, decode, extension, file_name, is_text, kind, same, svg_size, unchord, Ask, Habits, Kind, Zoom};
+use smooth_core::mail::{self, Mail};
 use smooth_core::markdown;
 use smooth_core::slides::{self, Deck};
 use smooth_core::table::{self, Table};
@@ -24,7 +25,7 @@ use smooth_platform::comics::Comic;
 use smooth_platform::image::Pixels;
 use smooth_platform::look::{self, Facts, Guest, Item, Pdf, Place};
 use smooth_platform::msi;
-use smooth_platform::page::Page;
+use smooth_platform::page::{Page, What};
 use smooth_platform::util::{self, hwnd, id};
 use smooth_platform::{apps, image};
 use std::cell::{Cell, RefCell};
@@ -90,6 +91,8 @@ const SMALL: f32 = 128.0;
 const ROWS: usize = 2000;
 /// Files of an installer.
 const PACKED: usize = 300;
+/// Of a letter with all that is attached to it, in bytes.
+const LETTER: usize = 100 << 20;
 const PIXELS: u32 = 3840;
 /// Textures come in powers of two.
 const TEXELS: u32 = 4096;
@@ -358,6 +361,7 @@ enum Got {
     Table(Table, bool),
     /// Its address.
     Web(String),
+    Mail(Box<Mail>),
     /// With the archive, for its pictures.
     Deck(Deck, Vec<u8>),
     Guest(GUID),
@@ -376,19 +380,19 @@ impl Wire {
 }
 
 /// Slow; runs on a thread of its own.
-fn load(path: &str, tones: &Tones, source: bool) -> Answer {
+fn load(path: &str, tones: &Tones, source: bool, browser: bool) -> Answer {
     let facts = look::facts(path);
     let icon = facts.as_ref().and_then(|_| apps::icon(path, 48));
     let got = match &facts {
         None => Got::Card(None, tr("It cannot be opened")),
         // Looking would bring all of it here.
         Some(f) if f.online => Got::Card(apps::preview(path, 256), tr("Only online: open it to download it")),
-        Some(f) => read(path, f, tones, source).unwrap_or_else(|| Got::Card(apps::preview(path, 512), "")),
+        Some(f) => read(path, f, tones, source, browser).unwrap_or_else(|| Got::Card(apps::preview(path, 512), "")),
     };
     Answer { facts, icon, got }
 }
-/// `source`: web pages as they are written.
-fn read(path: &str, f: &Facts, tones: &Tones, source: bool) -> Option<Got> {
+/// `source`: web pages and letters as they are written. Without a `browser`, letters are shown without their shape.
+fn read(path: &str, f: &Facts, tones: &Tones, source: bool, browser: bool) -> Option<Got> {
     let head = if f.folder { vec![] } else { look::head(path, 8192).ok()? };
     let guest = || look::handler(path).map(Got::Guest);
     let list = |r: Option<(Vec<Item>, usize)>| r.map(|(v, n)| Got::List(v, n));
@@ -437,7 +441,13 @@ fn read(path: &str, f: &Facts, tones: &Tones, source: bool) -> Option<Got> {
             let b = look::head(path, TEXT).ok()?;
             Some(rich(&decode(&b), tones, f.size > b.len() as u64))
         }
-        Kind::Web if source => words(),
+        Kind::Web if source || !browser => words(),
+        Kind::Mail if source => words(),
+        Kind::Mail => match look::head(path, LETTER).ok().and_then(|b| mail::read(&b)) {
+            Some(m) if browser => Some(Got::Mail(Box::new(m))),
+            Some(m) => Some(rich(&m.markdown(&sent(&m), bytes), tones, false)),
+            None => words(),
+        },
         Kind::Web => Some(Got::Web(rules::url(path))),
         Kind::Installer => msi::read(path, PACKED).map(|p| rich(&p.markdown(bytes), tones, false)).or_else(guest),
         Kind::Text => words(),
@@ -445,6 +455,12 @@ fn read(path: &str, f: &Facts, tones: &Tones, source: bool) -> Option<Got> {
     }
 }
 
+/// When a letter was sent, by the clock here.
+fn sent(m: &Mail) -> String {
+    let Some(t) = m.sent.map(util::to_local) else { return String::new() };
+    let (d, s) = (Date::from_days(t.div_euclid(86400)), t.rem_euclid(86400));
+    format!("{} {}, {}:{:02}", long_date(d), d.y, s / 3600, s / 60 % 60)
+}
 fn rich(text: &str, tones: &Tones, cut: bool) -> Got {
     let pal = &tones.pal;
     let on = |c: Color| tones.sheet.mix(c.alpha(1.0), c.a);
@@ -846,7 +862,7 @@ impl Viewer {
         self.path = path.clone();
         // One after the other: only the last one is worth reading, above all from a slow drive.
         let rest = self.asked.replace(Instant::now()).is_some_and(|t| t.elapsed() < REST * 3);
-        let (late, source) = (self.now.clone(), self.source || !self.browser);
+        let (late, source, browser) = (self.now.clone(), self.source, self.browser);
         let (turn, wire, tones) = (self.turn, self.wire.clone(), self.tones);
         let (there, file, owner) = (wire.clone(), path.clone(), self.owner.load(Relaxed));
         look::thread("place", move || {
@@ -857,7 +873,7 @@ impl Viewer {
                 std::thread::sleep(REST);
             }
             if late.load(Relaxed) == turn {
-                wire.send(News::Got(turn, Box::new(load(&path, &tones, source))));
+                wire.send(News::Got(turn, Box::new(load(&path, &tones, source, browser))));
             }
         });
         unsafe { SetTimer(Some(hwnd(self.window)), LATE, 250, None) };
@@ -1061,7 +1077,8 @@ impl Viewer {
                 self.guest = Some(Instant::now());
                 self.view = self.guest(&who);
             }
-            Got::Web(url) => self.view = self.web(url),
+            Got::Web(url) => self.view = self.web(What::File(url)),
+            Got::Mail(m) => self.view = self.web(self.letter(*m)),
             Got::Card(p, why) => self.view = View::Card(p.map(bitmap), why),
         }
         // Only a film is worth the whole screen.
@@ -1214,13 +1231,24 @@ impl Viewer {
             }
         }
     }
-    fn web(&self, url: String) -> View {
+    fn letter(&self, m: Mail) -> What {
+        let t = &self.tones;
+        let css = |c: Color| {
+            let c = t.paper.mix(c.alpha(1.0), c.a);
+            let n = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            format!("#{:02x}{:02x}{:02x}", n(c.r), n(c.g), n(c.b))
+        };
+        let style = mail::Style { paper: css(t.paper), text: css(t.pal.text), dim: css(t.pal.dim), line: css(t.pal.track), dark: t.pal.dark };
+        let when = sent(&m);
+        What::Made { home: mail::HOME, rules: mail::RULES, answer: Box::new(move |url| m.answer(url, &style, &when, bytes)) }
+    }
+    fn web(&self, what: What) -> View {
         let Ok(h) = self.child(w!("STATIC"), WS_CLIPCHILDREN) else { return View::Card(None, "") };
         // Until there is something in it.
         let _ = unsafe { ShowWindow(h, SW_HIDE) };
         self.put(h, self.inside());
         let (turn, wire) = (self.turn, self.wire.clone());
-        let page = Page::show(url, id(h), self.window, self.large as f64, move |ok| {
+        let page = Page::show(what, id(h), self.window, self.large as f64, move |ok| {
             wire.send(News::Web(turn, ok));
         });
         View::Web(Some(page), h, false)
@@ -1277,7 +1305,8 @@ impl Viewer {
     }
     /// The sheet of something to read, on the stage.
     fn sheet(&self) -> Option<Rect> {
-        let read = matches!(self.view, View::Text(_)) && matches!(kind(&self.path, false, &[]), Kind::Markdown | Kind::Installer);
+        let read = matches!(self.view, View::Text(_)) && matches!(kind(&self.path, false, &[]), Kind::Markdown | Kind::Installer)
+            || matches!(self.view, View::Text(_)) && !self.browser && kind(&self.path, false, &[]) == Kind::Mail;
         let a = self.area();
         read.then(|| rect(0.0, a.y, a.w, a.h).center((READ * self.large + 64.0).min(a.w - 2.0 * PAD), a.h - 2.0 * PAD))
     }
@@ -1287,7 +1316,7 @@ impl Viewer {
             return rect(s.x + 32.0, s.y + 20.0, (s.w - 38.0).max(1.0), (s.h - 32.0).max(1.0));
         }
         let a = self.area();
-        if matches!(self.view, View::Web(..)) || matches!(self.view, View::Wait) && kind(&self.path, false, &[]) == Kind::Web {
+        if matches!(self.view, View::Web(..)) || matches!(self.view, View::Wait) && matches!(kind(&self.path, false, &[]), Kind::Web | Kind::Mail) {
             return rect(EDGE, a.y, (a.w - 2.0 * EDGE).max(1.0), a.h);
         }
         rect(GAP, a.y + 6.0, (a.w - GAP - EDGE).max(1.0), (a.h - 6.0).max(1.0))
@@ -1341,7 +1370,7 @@ impl Viewer {
     }
     /// Whether it can be shown in two ways.
     fn is_web(&self) -> bool {
-        self.browser && self.facts.as_ref().is_some_and(|f| !f.folder && !f.online) && kind(&self.path, false, &[]) == Kind::Web
+        self.browser && self.facts.as_ref().is_some_and(|f| !f.folder && !f.online) && matches!(kind(&self.path, false, &[]), Kind::Web | Kind::Mail)
     }
     /// Everything that can be clicked, and where. What comes first is on top.
     fn spots(&self) -> Vec<(Spot, Rect)> {

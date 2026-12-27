@@ -1,5 +1,6 @@
 //! What an installer of Windows (MSI) would put on the computer, as something to read. Nothing in it is run.
 use crate::i18n::{plural, tr};
+use crate::markdown::plain;
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -130,19 +131,6 @@ impl Package {
         o
     }
 }
-/// So that nothing in it is taken for Markdown.
-fn plain(s: &str) -> String {
-    let mut o = String::with_capacity(s.len() + 8);
-    for c in s.trim().chars() {
-        match c {
-            c if c.is_control() => o.push(' '),
-            c if c.is_ascii_punctuation() => o.extend(['\\', c]),
-            c => o.push(c),
-        }
-    }
-    o
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -16,6 +16,7 @@ pub mod ics;
 pub mod layout;
 pub mod look;
 pub mod looks;
+pub mod mail;
 pub mod markdown;
 pub mod msi;
 pub mod quickadd;

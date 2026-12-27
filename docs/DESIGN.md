@@ -180,6 +180,9 @@ without them, but in the sandbox of the browser: no way to another address, no w
 nothing stays. Without WebView2 the page is shown as text. Installers are read as the database they are (`platform/msi.rs`, `core/msi.rs`) and written out as
 Markdown; nothing in them runs.
 
+Letters (EML) are read by `core/mail.rs` with the crate `mail-parser` and shown by the same browser, but with nothing allowed: no scripts, and every address is
+answered by the program itself, from the file or not at all. The letter is in a frame of its own, so that it cannot paint over who it is from.
+
 Steps with the arrow keys are counted in one place (`Viewer::step`), one search at a time, so that none is lost and none starts from an old file. In Explorer
 the preview selects the next file itself. Arke cannot be told to, so it gets the arrow key that means "next" in its view: right if its files lie side by side,
 which it tells screen readers, or else down. A preview of another program may take the keyboard; the hook then sends the arrow keys, Space and Escape to the

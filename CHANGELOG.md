@@ -3,6 +3,14 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.3
+
+### New
+
+- The preview shows e-mails that were saved as a file (EML): sender, recipients, date, the letter as it was designed, and the names of what is attached. Letters
+  inside certified mail (PEC) are shown instead of their envelope. Nothing in a letter runs, and pictures from the web are not loaded, so the sender does not
+  learn that it was read. The button next to *Open* shows the letter as it was sent, with all its headers.
+
 ## 0.6.2
 
 ### New

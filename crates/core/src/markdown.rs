@@ -297,6 +297,19 @@ fn untagged(s: &str) -> String {
     lines.join("\n").replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")
 }
 
+/// So that nothing in a text is taken for Markdown.
+pub fn plain(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 8);
+    for c in s.trim().chars() {
+        match c {
+            c if c.is_control() => o.push(' '),
+            c if c.is_ascii_punctuation() => o.extend(['\\', c]),
+            c => o.push(c),
+        }
+    }
+    o
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
