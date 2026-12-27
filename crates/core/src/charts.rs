@@ -196,7 +196,11 @@ fn figure(v: f64, step: f64, whole: bool) -> String {
         a if a >= 1e4 && step >= 1e3 => format!("{:.0} k", v / 1e3),
         _ => format!("{v:.places$}"),
     };
-    crate::i18n::decimal(s)
+    if crate::i18n::decimal_comma() {
+        s.replace('.', ",")
+    } else {
+        s
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

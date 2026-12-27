@@ -10,6 +10,7 @@ pub mod g {
     //! Glyphs of Segoe Fluent Icons.
     pub const SETTINGS: char = '\u{E713}';
     pub const SEARCH: char = '\u{E721}';
+    pub const REFRESH: char = '\u{E72C}';
     pub const WIFI: [char; 5] = ['\u{EB5E}', '\u{E872}', '\u{E873}', '\u{E874}', '\u{E701}'];
     pub const ETHERNET: char = '\u{E839}';
     pub const OFFLINE: char = '\u{F384}';
@@ -75,6 +76,9 @@ pub mod g {
     pub const HOME: char = '\u{E80F}';
     pub const HIDE: char = '\u{ED1A}';
     pub const WINDOW: char = '\u{E8A7}';
+    pub const WITH: char = '\u{E7AC}';
+    pub const FULL: char = '\u{E740}';
+    pub const SMALLER: char = '\u{E73F}';
     pub const FOCUS: char = '\u{F272}';
     pub const TODO: char = '\u{E9D5}';
     pub const STASH: char = '\u{F0E3}';
@@ -100,6 +104,14 @@ pub enum Role {
     Field,
 }
 
+/// Where an app of Start can be dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Into {
+    Folder(usize),
+    /// Makes one for it.
+    New,
+}
+
 #[derive(Clone)]
 pub struct Spot {
     pub r: Rect,
@@ -117,8 +129,10 @@ pub struct Spot {
     pub value: f32,
     /// Shown in a bubble while hovering.
     pub tip: Option<String>,
-    /// Can be dragged along the bar.
+    /// Can be dragged along the bar, or into a folder of Start.
     pub drag: Option<String>,
+    /// Takes an app that is dropped on it.
+    pub into: Option<Into>,
     /// Something of the stash that can be dragged into other programs.
     pub take: Option<u64>,
     /// The sprite that gives way when this is pressed.
@@ -236,6 +250,7 @@ impl<'a, 'p> Ui<'a, 'p> {
             value: 0.0,
             tip: None,
             drag: None,
+            into: None,
             take: None,
             pic: None,
         });
@@ -317,21 +332,29 @@ impl<'a, 'p> Ui<'a, 'p> {
         s.glow = None;
         self.edit(a, f, placeholder, size);
     }
-    /// The text of a field, its selection and caret.
+    /// The text of a field, its selection, inline IME composition and caret.
     pub fn edit(&mut self, a: Rect, f: Field, placeholder: &str, size: f32) {
         let empty = Default::default();
         let t = self.st.drafts.get(&f).unwrap_or(&empty);
         let on = self.st.field == Some(f);
         let secret = f == Field::WifiPassword;
         let mask = |s: String| if secret { "•".repeat(s.chars().count()) } else { s };
-        let shown = mask(t.text.clone());
+        let shown = mask(if on { t.display_text() } else { t.text.clone() });
         if shown.is_empty() {
             self.text(placeholder, a, size, 400, self.c.faint);
         }
-        let x = |at: usize| self.p.measure(&mask(t.before(at)), size, 400);
-        let caret = x(t.caret);
-        let marked = t.selection();
-        let marked = (marked.0 != marked.1).then(|| (x(marked.0), x(marked.1)));
+        let x = |at: usize| {
+            let prefix: String = shown.chars().take(at).collect();
+            self.p.measure(&prefix, size, 400)
+        };
+        let caret = x(if on { t.display_caret() } else { t.caret });
+        let preedit = on.then(|| t.preedit_range()).flatten().map(|(l, r)| (x(l), x(r)));
+        let marked = if preedit.is_some() {
+            None
+        } else {
+            let m = t.selection();
+            (m.0 != m.1).then(|| (x(m.0), x(m.1)))
+        };
         // Keep the caret in view.
         let shift = (caret - a.w + 4.0).max(0.0);
         self.out.edits.push((f, rect(a.x - shift, a.y, a.w + shift, a.h), size));
@@ -341,6 +364,10 @@ impl<'a, 'p> Ui<'a, 'p> {
         }
         if !shown.is_empty() {
             self.text(&shown, rect(a.x - shift, a.y, a.w + shift + 1000.0, a.h), size, 400, self.c.text);
+        }
+        if let Some((l, r)) = preedit {
+            let y = a.cy() + size * 0.65;
+            self.p.fill(rect(a.x + l - shift, y, (r - l).max(2.0), 1.5), 0.75, self.c.accent.alpha(0.85));
         }
         self.p.unclip();
         if on {
@@ -415,5 +442,5 @@ pub fn bytes(n: u64) -> String {
         _ => (n / 1024.0, "KB"),
     };
     let s = if v >= 100.0 || u == "KB" { format!("{v:.0}") } else { format!("{v:.1}") };
-    format!("{} {u}", smooth_core::i18n::decimal(s))
+    format!("{} {}", if smooth_core::i18n::decimal_comma() { s.replace('.', ",") } else { s }, smooth_core::i18n::tr(u))
 }

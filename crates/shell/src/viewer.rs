@@ -1,22 +1,28 @@
 //! The window that shows what is in a file: `smooth --look <file>`. It never takes the keyboard by itself, so the arrow
-//! keys go on choosing files in the window it was opened from, and it shows whichever is chosen there.
+//! keys go on choosing files in the window it was opened from, and it shows whichever is chosen there. It says which
+//! other keys it can use, and the keyboard hook of the bar sends it those.
+//!
+//! It is laid out like Quick Look of Arke, so that looking into a file is the same in both: a strip with the name, a
+//! stage, and a strip with the keys and the place among the other files. The window keeps its size from file to file.
 //!
 //! Slow work happens on other threads; each answer carries the number of the question, and late ones are dropped.
 use crate::deck;
 use crate::ui::g;
 use smooth_compose::{Align, Bitmap, Gfx, Layer, Painter, TextStyle};
 use smooth_core::color::{readable, rgb, Color, Palette};
-use smooth_core::config::{Config, FileManager, Lang, Theme};
+use smooth_core::config::{Config, FileManager, Theme};
 use smooth_core::date::Date;
-use smooth_core::i18n::{self, long_date, plural, tr, Tongue};
-use smooth_core::look::{clock, decode, extension, file_name, fit, is_text, kind, room, same, svg_size, Ask, Kind, Zoom};
+use smooth_core::dds;
+use smooth_core::i18n::{self, long_date, plural, tr};
+use smooth_core::look::{self as rules, card, clock, decode, extension, file_name, is_text, kind, same, svg_size, unchord, Ask, Habits, Kind, Zoom};
 use smooth_core::markdown;
 use smooth_core::slides::{self, Deck};
 use smooth_core::table::{self, Table};
 use smooth_core::zip::Zip;
 use smooth_core::{rect, Rect};
+use smooth_platform::comics::Comic;
 use smooth_platform::image::Pixels;
-use smooth_platform::look::{self, Facts, Guest, Item, Pdf};
+use smooth_platform::look::{self, Facts, Guest, Item, Pdf, Place};
 use smooth_platform::util::{self, hwnd, id};
 use smooth_platform::{apps, image};
 use std::cell::{Cell, RefCell};
@@ -25,7 +31,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::*;
 use windows::Foundation::{Size, TimeSpan, TypedEventHandler};
 use windows::Media::Core::MediaSource;
@@ -48,16 +54,26 @@ use windows::UI::Composition::*;
 use windows_numerics::{Vector2, Vector3};
 
 pub const FLAG: &str = "--look";
-const CLASS: PCWSTR = w!("SmoothLook");
+const CLASS: PCWSTR = look::PREVIEW;
 /// The name of a window that is closed, but has not let go of everything yet. No file is called that.
 const LEAVING: &str = "|";
-/// The strip with the name, the one with the progress of a song, and the line around everything that resizes.
-const HEAD: f32 = 52.0;
-const FOOT: f32 = 48.0;
+/// The strip with the name, the one with the keys, and the line around everything that resizes.
+const HEAD: f32 = 48.0;
+const FOOT: f32 = 44.0;
 const EDGE: f32 = 6.0;
-const BUTTON: f32 = 36.0;
+const BUTTON: f32 = 32.0;
 const ROW: f32 = 30.0;
 const GAP: f32 = 12.0;
+/// Around a page on the stage, and below it where buttons float.
+const PAD: f32 = 24.0;
+const LOW: f32 = 56.0;
+/// The buttons that float at the bottom of the stage, and the controls of a film there.
+const PILL: f32 = 36.0;
+const CONTROLS: f32 = 96.0;
+/// The width of a text that is good to read.
+const READ: f32 = 760.0;
+/// The controls of a film go away when nobody has moved for this long.
+const QUIET: Duration = Duration::from_secs(2);
 /// More of a text, a list or a picture nobody needs to see at a glance.
 const TEXT: usize = 2 << 20;
 /// A table takes less room on the screen than its text, and is sorted as a whole.
@@ -69,6 +85,10 @@ const STRIP: f32 = 156.0;
 const SMALL: f32 = 128.0;
 const ROWS: usize = 2000;
 const PIXELS: u32 = 3840;
+/// Textures come in powers of two.
+const TEXELS: u32 = 4096;
+/// No page is drawn larger.
+const PAGE: f32 = 4096.0;
 
 /// The window of the preview, if there is one.
 pub fn window() -> Option<isize> {
@@ -109,13 +129,17 @@ pub fn run(path: &str, owner: Option<isize>) -> Result<()> {
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             // Keys work wherever the keyboard is in here, also in the box with the text.
             let ours = m.hwnd == hwnd(h) || IsChild(hwnd(h), m.hwnd).as_bool();
-            if m.message == WM_KEYDOWN && ours && wanted(m.wParam.0 as u16) {
-                push(Ev::Key(m.wParam.0 as u16));
-                continue;
+            if m.message == WM_KEYDOWN && ours {
+                let held = |k: VIRTUAL_KEY| GetKeyState(k.0 as i32) < 0;
+                let (k, ctrl, shift) = (m.wParam.0 as u16, held(VK_CONTROL), held(VK_SHIFT));
+                if !held(VK_MENU) && wanted(k, ctrl, shift) {
+                    push(Ev::Key(k, ctrl, shift));
+                    continue;
+                }
             }
             // The box with the text scrolls only while it has the keyboard, so it is done for it.
             if m.message == WM_MOUSEWHEEL && ours && m.hwnd != hwnd(h) && with(|v| matches!(v.view, View::Text(_))) == Some(true) {
-                push(Ev::Wheel((m.wParam.0 >> 16) as i16 as i32, 0, 0, false));
+                push(Ev::Wheel((m.wParam.0 >> 16) as i16 as i32, 0, 0, false, m.wParam.0 & 8 != 0));
                 continue;
             }
             let _ = TranslateMessage(&m);
@@ -129,10 +153,10 @@ pub fn run(path: &str, owner: Option<isize>) -> Result<()> {
         Ok(())
     }
 }
-fn wanted(k: u16) -> bool {
-    let k = VIRTUAL_KEY(k);
-    let held = [VK_CONTROL, VK_SHIFT, VK_MENU].iter().any(|k| unsafe { GetKeyState(k.0 as i32) } < 0);
-    k == VK_ESCAPE || !held && matches!(k, VK_SPACE | VK_RETURN | VK_BACK | VK_LEFT | VK_RIGHT | VK_UP | VK_DOWN | VK_PRIOR | VK_NEXT | VK_HOME | VK_END)
+/// The keys that mean something here. Whatever else is pressed goes to the text, if there is one.
+fn wanted(k: u16, ctrl: bool, shift: bool) -> bool {
+    let v = VIRTUAL_KEY(k);
+    rules::wants(!0, k, ctrl, shift) || v == VK_ESCAPE || v == VK_RETURN && ctrl == shift || !ctrl && !shift && matches!(v, VK_SPACE | VK_BACK | VK_UP | VK_DOWN | VK_HOME | VK_END)
 }
 
 // What happens to the window. It is written down first and dealt with one at a time, as many calls to Windows come
@@ -142,14 +166,19 @@ enum Ev {
     Size,
     /// The user drags its edge.
     Own,
+    /// It was let go of.
+    Sized,
+    /// The usual width again, or the usual height.
+    Usual(bool),
     Dpi,
     Move(i32, i32),
     Leave,
     Press(i32, i32),
     Release,
-    /// How far, where, and whether it goes to the side.
-    Wheel(i32, i32, i32, bool),
-    Key(u16),
+    /// How far, where, whether it goes to the side, and whether Ctrl is held.
+    Wheel(i32, i32, i32, bool, bool),
+    /// With Ctrl, with Shift.
+    Key(u16, bool, bool),
     Ask(Ask, isize),
     News,
     Tick(usize),
@@ -160,6 +189,9 @@ thread_local! {
     static VIEWER: RefCell<Option<Viewer>> = const { RefCell::new(None) };
     static QUEUE: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) };
     static SCALE: Cell<f32> = const { Cell::new(1.0) };
+    /// How much of the strip at the top is buttons, from the right.
+    static BUTTONS: Cell<f32> = const { Cell::new(0.0) };
+    static FULL: Cell<bool> = const { Cell::new(false) };
     static SHOWN: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
@@ -190,6 +222,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             WM_ERASEBKGND => return LRESULT(1),
             WM_SIZE => push(Ev::Size),
             WM_SIZING => push(Ev::Own),
+            WM_EXITSIZEMOVE => push(Ev::Sized),
+            WM_NCLBUTTONDBLCLK if matches!(w.0 as u32, HTLEFT | HTRIGHT | HTTOP | HTBOTTOM) => push(Ev::Usual(matches!(w.0 as u32, HTLEFT | HTRIGHT))),
             WM_DPICHANGED => {
                 let r = &*(l.0 as *const RECT);
                 let _ = SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -223,7 +257,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 let by = (w.0 >> 16) as i16 as i32;
                 let aside = m == WM_MOUSEHWHEEL;
                 // With Shift (4) a wheel goes to the side. To the right is forward there and back here.
-                push(Ev::Wheel(if aside { -by } else { by }, p.x, p.y, aside || w.0 & 4 != 0));
+                push(Ev::Wheel(if aside { -by } else { by }, p.x, p.y, aside || w.0 & 4 != 0, w.0 & 8 != 0));
             }
             WM_TIMER => push(Ev::Tick(w.0)),
             WM_APP => push(Ev::News),
@@ -249,6 +283,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
 }
 /// What is under a point of the screen: an edge, the strip to move it by, or something of ours.
 fn part(h: HWND, x: i32, y: i32) -> u32 {
+    if FULL.get() {
+        return HTCLIENT;
+    }
     let (mut r, s) = (RECT::default(), SCALE.get());
     let _ = unsafe { GetWindowRect(h, &mut r) };
     let edge = (EDGE * s) as i32;
@@ -263,7 +300,7 @@ fn part(h: HWND, x: i32, y: i32) -> u32 {
         (_, _, true, _) => HTRIGHT,
         (.., true) => HTBOTTOM,
         _ if (y - r.top) as f32 >= HEAD * s => HTCLIENT,
-        _ if (r.right - x) as f32 <= (BUTTON * 5.0 + GAP) * s => HTCLIENT,
+        _ if (r.right - x) as f32 <= BUTTONS.get() * s => HTCLIENT,
         _ => HTCAPTION,
     }
 }
@@ -281,6 +318,7 @@ enum News {
     Selected(String),
     Opened(u64),
     Failed(u64),
+    Place(u64, Option<Place>),
 }
 struct Answer {
     facts: Option<Facts>,
@@ -288,10 +326,12 @@ struct Answer {
     got: Got,
 }
 enum Got {
-    /// With the size it really has.
-    Picture(Pixels, (u32, u32)),
+    /// With the size it really has, and what else there is to say about it.
+    Picture(Pixels, (u32, u32), String),
     Drawing(Vec<u8>, (f32, f32)),
     Pages(Pdf),
+    /// With its first page.
+    Comic(Comic, Pixels),
     List(Vec<Item>, usize),
     Media(MediaSource, bool, Option<Pixels>),
     /// The text, and whether there is more.
@@ -317,18 +357,18 @@ impl Wire {
 }
 
 /// Slow; runs on a thread of its own.
-fn load(path: &str, pal: &Palette) -> Answer {
+fn load(path: &str, tones: &Tones) -> Answer {
     let facts = look::facts(path);
     let icon = facts.as_ref().and_then(|_| apps::icon(path, 48));
     let got = match &facts {
         None => Got::Card(None, tr("It cannot be opened")),
         // Looking would bring all of it here.
         Some(f) if f.online => Got::Card(apps::preview(path, 256), tr("Only online: open it to download it")),
-        Some(f) => read(path, f, pal).unwrap_or_else(|| Got::Card(apps::preview(path, 512), "")),
+        Some(f) => read(path, f, tones).unwrap_or_else(|| Got::Card(apps::preview(path, 512), "")),
     };
     Answer { facts, icon, got }
 }
-fn read(path: &str, f: &Facts, pal: &Palette) -> Option<Got> {
+fn read(path: &str, f: &Facts, tones: &Tones) -> Option<Got> {
     let head = if f.folder { vec![] } else { look::head(path, 8192).ok()? };
     let guest = || look::handler(path).map(Got::Guest);
     let list = |r: Option<(Vec<Item>, usize)>| r.map(|(v, n)| Got::List(v, n));
@@ -336,9 +376,12 @@ fn read(path: &str, f: &Facts, pal: &Palette) -> Option<Got> {
         let b = look::head(path, TEXT).ok()?;
         Some(Got::Text(decode(&b), f.size > b.len() as u64))
     };
+    let picture = || image::upright(path, PIXELS).ok().map(|(p, s)| Got::Picture(p, s, String::new()));
     match kind(path, f.folder, &head) {
         Kind::Folder => list(look::folder(path, ROWS).ok()),
-        Kind::Picture => image::upright(path, PIXELS).ok().map(|(p, s)| Got::Picture(p, s)),
+        // Windows knows few of them, but may know one that we do not.
+        Kind::Picture if extension(path) == "dds" || head.starts_with(b"DDS ") => texture(path).or_else(picture),
+        Kind::Picture => picture(),
         Kind::Vector => {
             let b = look::head(path, 20 << 20).ok()?;
             let size = svg_size(&decode(&b)).unwrap_or((512.0, 512.0));
@@ -346,6 +389,14 @@ fn read(path: &str, f: &Facts, pal: &Palette) -> Option<Got> {
         }
         Kind::Pdf => Pdf::open(path).ok().map(Got::Pages).or_else(guest),
         k @ (Kind::Video | Kind::Sound) => Some(Got::Media(look::media(path).ok()?, k == Kind::Video, apps::preview(path, 512))),
+        Kind::Comic => {
+            let book = || {
+                let c = Comic::open(path).ok()?;
+                let first = c.page(0)?;
+                Some(Got::Comic(c, first))
+            };
+            book().or_else(|| list(look::archive(path, ROWS).ok().filter(|a| a.1 > 0)))
+        }
         Kind::Archive => list(look::archive(path, ROWS).ok().filter(|a| a.1 > 0)),
         Kind::Slides => {
             let b = (f.size <= DECK as u64).then(|| look::head(path, DECK).ok()).flatten();
@@ -364,7 +415,8 @@ fn read(path: &str, f: &Facts, pal: &Palette) -> Option<Got> {
         }
         Kind::Markdown => {
             let b = look::head(path, TEXT).ok()?;
-            let on = |c: Color| pal.solid.mix(c.alpha(1.0), c.a);
+            let pal = &tones.pal;
+            let on = |c: Color| tones.sheet.mix(c.alpha(1.0), c.a);
             let c = markdown::Colors { text: on(pal.text), dim: on(pal.dim), accent: pal.accent, well: on(pal.track), line: on(pal.track) };
             Some(Got::Rich(markdown::rtf(&decode(&b), &c), f.size > b.len() as u64))
         }
@@ -373,21 +425,50 @@ fn read(path: &str, f: &Facts, pal: &Palette) -> Option<Got> {
     }
 }
 
+fn texture(path: &str) -> Option<Got> {
+    let t = dds::read(&look::head(path, 1 << 30).ok()?, TEXELS)?;
+    let mut more = vec![t.format];
+    if t.cube {
+        more.push(tr("cube map").into());
+    }
+    if t.layers > 1 {
+        more.push(plural(t.layers as u64, "layer", "layers"));
+    }
+    if t.mips > 1 {
+        more.push(format!("{} mipmap", t.mips));
+    }
+    Some(Got::Picture(Pixels { w: t.w, h: t.h, bgra: t.bgra }, t.full, more.join(DOT)))
+}
+
+/// Where the pages come from.
+#[derive(Clone)]
+enum Source {
+    Pdf(Arc<Pdf>),
+    Comic(Arc<Comic>),
+}
+
 /// What the window has inside.
 enum View {
     Wait,
     Picture {
         b: Rc<Bitmap>,
+        /// At most as large as this where it fits as a whole.
         size: (f32, f32),
+        /// How wide it really is.
+        real: f32,
         zoom: Zoom,
         clear: bool,
     },
     Pages {
-        pdf: Arc<Pdf>,
+        from: Source,
+        /// Their sizes, of which only the shape matters. In a comic they are like the first one until they are seen.
+        sizes: Vec<(f32, f32)>,
         ready: HashMap<usize, Rc<Bitmap>>,
         asked: HashSet<usize>,
         wide: u32,
-        at: f32,
+        /// The one that is shown, and how far it is scrolled if it is larger than the stage.
+        page: usize,
+        at: (f32, f32),
     },
     /// Of a folder, whose files can be looked into in turn, or of an archive.
     List {
@@ -450,7 +531,13 @@ impl Show {
 }
 impl Drop for Media {
     fn drop(&mut self) {
-        let _ = self.player.Close();
+        let _ = self.player.Pause();
+        // Closing waits for the threads that draw the film, and now and then those wait for this one.
+        let (player, surface) = (self.player.clone(), self.film.take().map(|f| f.1));
+        look::thread("media-end", move || {
+            let _ = player.Close();
+            drop(surface);
+        });
     }
 }
 impl Drop for View {
@@ -469,18 +556,59 @@ impl Drop for View {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Spot {
-    Before,
-    After,
+    // At the top.
     Open,
+    With,
     Reveal,
     Close,
+    // At the bottom.
+    Before,
+    After,
+    /// Back to the usual size, or from what fits to the real one.
+    Zoom,
+    // On the stage.
+    PageBefore,
+    PageAfter,
     Play,
     Seek,
+    Sound,
+    Volume,
+    Full,
     Body,
 }
 
 const LATE: usize = 1;
 const SECOND: usize = 2;
+const DOT: &str = "  ·  ";
+
+/// The colours. The greys are those of Arke, the accent is that of Smooth.
+#[derive(Clone, Copy)]
+struct Tones {
+    /// `solid` is the ground of the two strips and of lists.
+    pal: Palette,
+    /// Behind pictures and pages.
+    stage: Color,
+    /// Behind text and code.
+    paper: Color,
+    /// The sheet with something to read, on the stage.
+    sheet: Color,
+}
+impl Tones {
+    fn new(pal: Palette) -> Tones {
+        let (ink, stage, paper, over) = if pal.dark { (rgb(0xcdd0d5), rgb(0x101012), rgb(0x18191b), rgb(0x222326)) } else { (rgb(0x1b1b1b), rgb(0xf3f3f3), rgb(0xfbfbfb), Color::WHITE) };
+        let pal = Palette {
+            text: ink,
+            dim: ink.alpha(if pal.dark { 0.7 } else { 0.72 }),
+            faint: ink.alpha(if pal.dark { 0.6 } else { 0.65 }),
+            card: ink.alpha(0.045),
+            track: ink.alpha(0.08),
+            line: ink.alpha(if pal.dark { 0.08 } else { 0.1 }),
+            solid: over,
+            ..pal
+        };
+        Tones { pal, stage, paper, sheet: stage.mix(Color::WHITE, if pal.dark { 0.045 } else { 0.8 }) }
+    }
+}
 
 struct Viewer {
     window: isize,
@@ -488,10 +616,14 @@ struct Viewer {
     gfx: Rc<Gfx>,
     _target: DesktopWindowTarget,
     root: ContainerVisual,
-    back: SpriteVisual,
+    back: CompositionColorBrush,
+    ground: SpriteVisual,
     head: Layer,
     body: Layer,
+    /// What floats on the stage.
+    over: Layer,
     foot: Layer,
+    tones: Tones,
     pal: Palette,
     scale: f32,
     path: String,
@@ -504,10 +636,23 @@ struct Viewer {
     wire: Wire,
     rx: Receiver<News>,
     out: bool,
-    /// The user has given it a size, which it keeps.
+    /// The size the user has given it, and how loud it is.
+    habits: Habits,
+    /// The user is dragging an edge.
     own: bool,
+    place: Option<Place>,
+    /// How large text and pages are.
+    large: f32,
+    /// Where the window was before it filled the screen.
+    full: Option<RECT>,
     hover: Option<Spot>,
     grab: Option<(Spot, i32, i32)>,
+    /// Where the button went down, until the pointer has moved.
+    still: Option<(i32, i32)>,
+    pointer: (i32, i32),
+    moved: Instant,
+    /// The click before on a film.
+    clicked: Option<Instant>,
     files: Option<FileManager>,
     /// Parts of a step of the wheel, for what moves in whole steps.
     turned: f32,
@@ -526,7 +671,8 @@ impl Viewer {
             let at = place_of(owner);
             let h = CreateWindowExW(ex, CLASS, w!("Smooth"), WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN, at.x + at.w / 2, at.y + at.h / 2, 10, 10, None, None, Some(hi.into()), None)?;
             let cfg = Config::load(&util::data_dir().join("config.toml"));
-            let pal = look_of(&cfg);
+            let tones = Tones::new(look_of(&cfg));
+            let pal = tones.pal;
             let (dark, round) = (BOOL(pal.dark as i32), DWMWCP_ROUND);
             let _ = DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
             let _ = DwmSetWindowAttribute(h, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, 4);
@@ -537,14 +683,13 @@ impl Viewer {
             let target = c.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(h, false)?;
             let root = c.CreateContainerVisual()?;
             target.SetRoot(&root)?;
-            let back = c.CreateSpriteVisual()?;
-            let s = pal.solid;
-            let part = |v: f32| (v * 255.0).round() as u8;
-            back.SetBrush(&c.CreateColorBrushWithColor(windows::UI::Color { A: 255, R: part(s.r), G: part(s.g), B: part(s.b) })?)?;
-            let (head, body, foot) = (gfx.layer()?, gfx.layer()?, gfx.layer()?);
+            let ground = c.CreateSpriteVisual()?;
+            let back = c.CreateColorBrushWithColor(shade(pal.solid))?;
+            ground.SetBrush(&back)?;
+            let (head, body, over, foot) = (gfx.layer()?, gfx.layer()?, gfx.layer()?, gfx.layer()?);
             let all = root.Children()?;
-            all.InsertAtTop(&back)?;
-            for l in [&body, &foot, &head] {
+            all.InsertAtTop(&ground)?;
+            for l in [&body, &over, &foot, &head] {
                 all.InsertAtTop(&l.visual)?;
             }
             let (tx, rx) = channel();
@@ -554,10 +699,13 @@ impl Viewer {
                 _target: target,
                 root,
                 back,
+                ground,
                 head,
                 body,
+                over,
                 foot,
                 gfx,
+                tones,
                 pal,
                 scale: at.scale,
                 path: String::new(),
@@ -569,9 +717,17 @@ impl Viewer {
                 wire: Wire { tx, window: id(h) },
                 rx,
                 out: false,
+                habits: std::fs::read(habits()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(),
                 own: false,
+                place: None,
+                large: 1.0,
+                full: None,
                 hover: None,
                 grab: None,
+                still: None,
+                pointer: (-1, -1),
+                moved: Instant::now(),
+                clicked: None,
                 turned: 0.0,
                 files: cfg.bar.files.clone(),
             };
@@ -616,9 +772,13 @@ impl Viewer {
         self.turn += 1;
         SHOWN.set(path.clone());
         self.path = path.clone();
-        let (turn, wire, pal) = (self.turn, self.wire.clone(), self.pal);
+        let (turn, wire, tones) = (self.turn, self.wire.clone(), self.tones);
+        let (there, file, owner) = (wire.clone(), path.clone(), self.owner.load(Relaxed));
+        look::thread("place", move || {
+            there.send(News::Place(turn, look::place(owner, &file)));
+        });
         look::thread("load", move || {
-            wire.send(News::Got(turn, Box::new(load(&path, &pal))));
+            wire.send(News::Got(turn, Box::new(load(&path, &tones))));
         });
         if !self.out {
             unsafe { SetTimer(Some(hwnd(self.window)), LATE, 250, None) };
@@ -628,11 +788,22 @@ impl Viewer {
         match n {
             News::Got(t, a) if t == self.turn => self.got(*a),
             News::Page(t, i, p) if t == self.turn => {
-                if let (View::Pages { ready, asked, .. }, Some(p)) = (&mut self.view, p) {
-                    asked.remove(&i);
-                    ready.insert(i, bitmap(p));
-                    self.paint_body();
+                let View::Pages { ready, asked, sizes, from, page, .. } = &mut self.view else { return };
+                match p {
+                    Some(p) => {
+                        asked.remove(&i);
+                        if let (Source::Comic(_), Some(s)) = (&*from, sizes.get_mut(i)) {
+                            *s = (p.w as f32, p.h as f32);
+                        }
+                        ready.insert(i, bitmap(p));
+                    }
+                    // It was not worth the while any more, but may be later.
+                    None if i.abs_diff(*page) > 1 => {
+                        asked.remove(&i);
+                    }
+                    None => {}
                 }
+                self.paint_body();
             }
             News::Slide(t, i, p) if t == self.turn => self.slide(i, p),
             News::Opened(t) if t == self.turn => {
@@ -642,7 +813,6 @@ impl Viewer {
                 };
                 if let Some((w, h)) = size.filter(|s| s.0 > 0 && s.1 > 0) {
                     self.more = format!("{w} × {h}");
-                    self.resize(w as f32 / self.scale, h as f32 / self.scale + FOOT);
                 }
                 self.paint();
             }
@@ -653,8 +823,13 @@ impl Viewer {
                     _ => return,
                 };
                 self.set(View::Card(art, tr("Windows cannot play this format")));
-                self.resize(480.0, 320.0);
+                self.tell_keys();
                 self.paint();
+            }
+            News::Place(t, p) if t == self.turn => {
+                self.place = p;
+                self.tell_keys();
+                self.paint_foot();
             }
             News::Front(f) => self.layer(f),
             News::Selected(p) if !same(&p, &self.path) => self.show(p),
@@ -663,6 +838,9 @@ impl Viewer {
     }
     /// Above the window it belongs to, but not above whatever else is in front.
     fn layer(&self, front: isize) {
+        if self.full.is_some() {
+            return;
+        }
         let mine = front == self.owner.load(Relaxed) || front == self.window;
         let after = if mine { HWND_TOPMOST } else { hwnd(front) };
         unsafe {
@@ -679,45 +857,49 @@ impl Viewer {
             }
         }
         self.view = v;
+        if !matches!(self.view, View::Media(_) | View::Wait) {
+            self.fill_screen(false);
+        }
     }
     fn got(&mut self, a: Answer) {
         self.facts = a.facts;
         self.icon = a.icon.map(bitmap);
         self.more.clear();
-        let s = self.scale;
+        self.turned = 0.0;
         // What was there goes first: a film goes on talking, and a window would stay on top.
         self.set(View::Wait);
-        let (w, h) = match a.got {
-            Got::Picture(p, (w, h)) => {
+        match a.got {
+            Got::Picture(p, (w, h), more) => {
                 self.more = format!("{w} × {h}");
+                if !more.is_empty() {
+                    self.more += &format!("{DOT}{more}");
+                }
                 let clear = p.bgra.as_chunks::<4>().0.iter().any(|q| q[3] < 255);
-                let size = (w as f32 / s, h as f32 / s);
-                self.view = View::Picture { b: bitmap(p), size, zoom: Zoom::default(), clear };
-                size
+                let size = (w as f32 / self.scale, h as f32 / self.scale);
+                self.view = View::Picture { b: bitmap(p), size, real: size.0, zoom: Zoom::default(), clear };
             }
             Got::Drawing(b, size) => {
                 // Large enough to fill the window, and to be looked at more closely.
                 let k = (2400.0 / size.0.max(size.1)).clamp(0.1, 64.0);
                 self.view = match self.gfx.svg(&b, size, k) {
-                    Ok((w, h, px)) => View::Picture { b: Bitmap::new(w, h, px), size: (1e4, 1e4 * size.1 / size.0), zoom: Zoom::default(), clear: true },
+                    Ok((w, h, px)) => View::Picture { b: Bitmap::new(w, h, px), size: (1e4, 1e4 * size.1 / size.0), real: size.0, zoom: Zoom::default(), clear: true },
                     Err(_) => View::Card(None, ""),
                 };
-                let k = (640.0 / size.0.max(size.1)).max(1.0);
-                (size.0 * k, size.1 * k)
             }
             Got::Pages(pdf) => {
-                self.more = plural(pdf.pages as u64, "page", "pages", ["strona", "strony", "stron"]);
-                let (w, h) = pdf.sizes.first().copied().unwrap_or((800.0, 1100.0));
-                let wide = 860f32.max(w.min(1200.0));
-                self.view = View::Pages { pdf: Arc::new(pdf), ready: HashMap::new(), asked: HashSet::new(), wide: 0, at: 0.0 };
-                (wide, wide * h / w + 2.0 * GAP)
+                self.more = plural(pdf.pages as u64, "page", "pages");
+                let sizes = pdf.sizes.clone();
+                self.view = View::Pages { from: Source::Pdf(Arc::new(pdf)), sizes, ready: HashMap::new(), asked: HashSet::new(), wide: 0, page: 0, at: (0.0, 0.0) };
+            }
+            Got::Comic(c, first) => {
+                self.more = plural(c.len() as u64, "page", "pages");
+                let sizes = vec![(first.w as f32, first.h as f32); c.len()];
+                self.view = View::Pages { from: Source::Comic(Arc::new(c)), sizes, ready: HashMap::from([(0, bitmap(first))]), asked: HashSet::new(), wide: 0, page: 0, at: (0.0, 0.0) };
             }
             Got::List(items, all) => {
-                self.more = plural(all as u64, "item", "items", ["element", "elementy", "elementów"]);
-                let h = items.len().clamp(4, 18) as f32 * ROW + 2.0 * GAP;
+                self.more = plural(all as u64, "item", "items");
                 let folder = self.facts.as_ref().is_some_and(|f| f.folder);
                 self.view = View::List { items, all, at: 0.0, folder, chosen: None };
-                (600.0, h)
             }
             Got::Text(t, cut) => {
                 if cut {
@@ -725,61 +907,49 @@ impl Viewer {
                 }
                 let prose = matches!(extension(&self.path).as_str(), "txt" | "log" | "srt" | "vtt" | "rst" | "tex");
                 self.view = self.text_box(&t, prose, false).map_or(View::Card(None, ""), View::Text);
-                (920.0, 700.0)
             }
             Got::Rich(t, cut) => {
                 if cut {
                     self.more = tr("only the beginning").into();
                 }
                 self.view = self.text_box(&t, true, true).map_or(View::Card(None, ""), View::Text);
-                (860.0, 860.0)
             }
             Got::Table(t, cut) => {
-                self.more = plural(t.rows.len() as u64, "row", "rows", ["wiersz", "wiersze", "wierszy"]) + ", " + &plural(t.head.len() as u64, "column", "columns", ["kolumna", "kolumny", "kolumn"]);
+                self.more = plural(t.rows.len() as u64, "row", "rows") + ", " + &plural(t.head.len() as u64, "column", "columns");
                 if cut {
                     self.more += &format!(" ({})", tr("only the beginning"));
                 }
                 let wide: Vec<f32> = (0..t.head.len()).map(|i| self.column(&t, i)).collect();
-                let size = (wide.iter().sum::<f32>() + 2.0 * GAP, (t.rows.len().clamp(5, 24) + 1) as f32 * ROW + 2.0 * GAP);
                 self.view = View::Table { t, wide, at: (0.0, 0.0), by: None };
-                (size.0.clamp(560.0, 1280.0), size.1)
             }
             Got::Deck(deck, file) => {
-                let ((w, h), many) = (deck.size, deck.slides.len() > 1);
+                self.more = plural(deck.all as u64, "slide", "slides");
                 let show = Show { deck: Arc::new(deck), file: Arc::new(file), at: 0, strip: 0.0, small: HashMap::new(), large: HashMap::new(), wide: 0, asked: HashSet::new() };
                 self.view = View::Deck(Box::new(show));
-                self.count();
-                let wide = if h > w { 560.0 } else { 960.0 };
-                (wide + 2.0 * GAP + if many { STRIP } else { 0.0 }, wide * h / w + 2.0 * GAP)
             }
             Got::Media(f, film, art) => match self.play(&f, film) {
                 Ok((player, film)) => {
-                    let size = if film.is_some() { (960.0, 540.0 + FOOT) } else { (480.0, 300.0 + FOOT) };
+                    self.moved = Instant::now();
                     self.view = View::Media(Media { player, film, art: art.map(bitmap) });
                     unsafe { SetTimer(Some(hwnd(self.window)), SECOND, 250, None) };
-                    size
                 }
-                Err(_) => {
-                    self.view = View::Card(art.map(bitmap), tr("Windows cannot play this format"));
-                    (480.0, 320.0)
-                }
+                Err(_) => self.view = View::Card(art.map(bitmap), tr("Windows cannot play this format")),
             },
             Got::Guest(who) => {
                 // The window comes first; the preview may take a while.
-                self.resize(980.0, 740.0);
                 self.paint();
                 self.appear();
                 self.view = self.guest(&who);
-                (980.0, 740.0)
             }
-            Got::Card(p, why) => {
-                self.view = View::Card(p.map(bitmap), why);
-                (480.0, 320.0)
-            }
-        };
-        self.resize(w, h);
+            Got::Card(p, why) => self.view = View::Card(p.map(bitmap), why),
+        }
+        // Only a film is worth the whole screen.
+        if !matches!(&self.view, View::Media(m) if m.film.is_some()) {
+            self.fill_screen(false);
+        }
         self.paint();
         self.appear();
+        self.tell_keys();
         // If the keyboard is here, it stays here with the next file.
         if look::front() == self.window {
             self.hold();
@@ -814,11 +984,18 @@ impl Viewer {
         let head = sh.measure(&t.head[i], 12.5, 600, None).0 + 18.0;
         cells.max(head).clamp(36.0, 340.0) + 24.0
     }
-    /// Which slide of how many.
-    fn count(&mut self) {
-        if let View::Deck(s) = &self.view {
-            self.more = format!("{} {} / {}", tr("Slide"), s.at + 1, s.deck.all);
-        }
+    /// The keys that are of use for what is shown, also while the keyboard is elsewhere.
+    fn tell_keys(&self) {
+        let aside = self.place.is_some_and(|p| p.aside);
+        let turn = if aside { rules::PAGES } else { rules::PAGES | rules::ASIDE };
+        let keys = match &self.view {
+            View::Pages { sizes, .. } => rules::ZOOMS | if sizes.len() > 1 { turn } else { 0 },
+            View::Deck(s) if s.deck.slides.len() > 1 => turn,
+            View::Media(_) => rules::PLAYER | rules::ASIDE,
+            View::Picture { .. } | View::Text(_) => rules::ZOOMS,
+            _ => 0,
+        };
+        look::want(self.window, keys);
     }
     /// A slide has its pictures; now it can be painted.
     fn slide(&mut self, i: usize, p: Vec<(String, Pixels)>) {
@@ -848,6 +1025,8 @@ impl Viewer {
             let _ = KillTimer(Some(h), LATE);
             let _ = SetWindowTextW(h, &HSTRING::from(file_name(&self.path)));
             if !self.out {
+                self.resize();
+                self.paint();
                 self.out = true;
                 let _ = ShowWindow(h, SW_SHOWNOACTIVATE);
             }
@@ -871,7 +1050,7 @@ impl Viewer {
             if self.pal.dark {
                 let _ = SetWindowTheme(h, w!("DarkMode_Explorer"), None);
             }
-            send(EM_SETBKGNDCOLOR, 0, colour(self.pal.solid).0 as isize);
+            send(EM_SETBKGNDCOLOR, 0, colour(if rich { self.tones.sheet } else { self.tones.paper }).0 as isize);
             send(EM_EXLIMITTEXT, 0, i32::MAX as isize);
             let mut f = CHARFORMATW { cbSize: size_of::<CHARFORMATW>() as u32, dwMask: CFM_COLOR | CFM_FACE | CFM_SIZE, yHeight: 210, crTextColor: colour(self.pal.text), ..Default::default() };
             for (to, c) in f.szFaceName.iter_mut().zip("Consolas".encode_utf16()) {
@@ -883,12 +1062,14 @@ impl Viewer {
                 let how = SETTEXTEX { flags: ST_DEFAULT, codepage: 1252 };
                 send(EM_SETTEXTEX, &how as *const _ as usize, s.as_ptr() as isize);
                 send(EM_SETSEL, 0, 0);
+                zoom_text(h, self.large);
                 return Ok(h);
             }
             // For what comes, and for all of it.
             send(EM_SETCHARFORMAT, 0, &f as *const _ as isize);
             SetWindowTextW(h, &HSTRING::from(t))?;
             send(EM_SETCHARFORMAT, 4, &f as *const _ as isize);
+            zoom_text(h, self.large);
             Ok(h)
         }
     }
@@ -910,6 +1091,8 @@ impl Viewer {
         let p = MediaPlayer::new()?;
         // Nothing for the media keys and for the pill: it is only a look.
         p.CommandManager()?.SetIsEnabled(false)?;
+        p.SetVolume(self.habits.volume)?;
+        p.SetIsMuted(self.habits.muted)?;
         let (turn, a, b) = (self.turn, self.wire.clone(), self.wire.clone());
         p.MediaOpened(&TypedEventHandler::new(move |_, _| {
             a.send(News::Opened(turn));
@@ -946,62 +1129,218 @@ impl Viewer {
         let _ = unsafe { GetClientRect(hwnd(self.window), &mut r) };
         (r.right as f32 / self.scale, r.bottom as f32 / self.scale)
     }
+    /// The stage, between the two strips.
     fn area(&self) -> Rect {
         let (w, h) = self.size();
-        let foot = if matches!(self.view, View::Media(_)) { FOOT } else { 0.0 };
-        rect(0.0, HEAD, w, (h - HEAD - foot).max(1.0))
+        if self.full.is_some() {
+            return rect(0.0, 0.0, w, h);
+        }
+        rect(0.0, HEAD, w, (h - HEAD - FOOT).max(1.0))
+    }
+    /// The sheet of something to read, on the stage.
+    fn sheet(&self) -> Option<Rect> {
+        let read = matches!(self.view, View::Text(_)) && matches!(kind(&self.path, false, &[]), Kind::Markdown);
+        let a = self.area();
+        read.then(|| rect(0.0, a.y, a.w, a.h).center((READ * self.large + 64.0).min(a.w - 2.0 * PAD), a.h - 2.0 * PAD))
     }
     /// Room for a window in this one, which leaves the edges free to be dragged.
     fn inside(&self) -> Rect {
+        if let Some(s) = self.sheet() {
+            return rect(s.x + 32.0, s.y + 20.0, (s.w - 38.0).max(1.0), (s.h - 32.0).max(1.0));
+        }
         let a = self.area();
-        // Something to read has a margin.
-        let left = if matches!(self.view, View::Text(_)) && extension(&self.path).starts_with('m') { 28.0 } else { GAP };
-        rect(left, a.y, (a.w - left - EDGE).max(1.0), (a.h - EDGE).max(1.0))
+        rect(GAP, a.y + 6.0, (a.w - GAP - EDGE).max(1.0), (a.h - 6.0).max(1.0))
     }
     fn put(&self, h: HWND, a: Rect) {
         unsafe {
             let _ = SetWindowPos(h, None, self.px(a.x), self.px(a.y), self.px(a.w), self.px(a.h), SWP_NOZORDER | SWP_NOACTIVATE);
         }
     }
-    /// Give the window room for so much content, around the place where it is.
-    fn resize(&mut self, w: f32, h: f32) {
-        if self.own {
-            return;
-        }
+    /// Give the window its size, in the middle of the screen it belongs to, or around the place where it is.
+    fn resize(&mut self) {
         unsafe {
             let me = hwnd(self.window);
             let at = if self.out { screen(id(HWND(MonitorFromWindow(me, MONITOR_DEFAULTTONEAREST).0))) } else { place_of(self.owner.load(Relaxed)) };
             let mut r = RECT::default();
             let _ = GetWindowRect(me, &mut r);
             let (cx, cy) = if self.out { ((r.left + r.right) / 2, (r.top + r.bottom) / 2) } else { (at.x + at.w / 2, at.y + at.h / 2) };
-            let free = (at.w as f32 / self.scale, at.h as f32 / self.scale);
-            // Pictures, films and slides keep their shape.
-            let shaped = matches!(self.view, View::Picture { .. } | View::Media(_) | View::Deck(_));
-            let (w, h) = if shaped { fit(w, h, HEAD, free) } else { room(w, h, HEAD, free) };
+            let (w, h) = card((at.w as f32 / self.scale, at.h as f32 / self.scale), (self.habits.w, self.habits.h));
             let (w, h) = (self.px(w), self.px(h));
             let x = (cx - w / 2).clamp(at.x, (at.x + at.w - w).max(at.x));
             let y = (cy - h / 2).clamp(at.y, (at.y + at.h - h).max(at.y));
             let _ = SetWindowPos(me, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
         }
     }
-    fn button(&self, i: usize) -> Rect {
-        let w = self.size().0;
-        rect(w - GAP / 2.0 - BUTTON * (5 - i) as f32, (HEAD - BUTTON) / 2.0, BUTTON, BUTTON)
+    /// A film over the whole screen, and back.
+    fn fill_screen(&mut self, on: bool) {
+        if on == self.full.is_some() {
+            return;
+        }
+        let me = hwnd(self.window);
+        unsafe {
+            let to = if on {
+                let mut r = RECT::default();
+                let _ = GetWindowRect(me, &mut r);
+                self.full = Some(r);
+                let m = screen(id(HWND(MonitorFromWindow(me, MONITOR_DEFAULTTONEAREST).0)));
+                RECT { left: m.x, top: m.y, right: m.x + m.w, bottom: m.y + m.h }
+            } else {
+                self.full.take().unwrap_or_default()
+            };
+            FULL.set(on);
+            let round = if on { DWMWCP_DONOTROUND } else { DWMWCP_ROUND };
+            let _ = DwmSetWindowAttribute(me, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, 4);
+            let _ = SetWindowPos(me, Some(HWND_TOPMOST), to.left, to.top, to.right - to.left, to.bottom - to.top, SWP_NOACTIVATE);
+        }
+        self.paint();
     }
-    fn bar(&self) -> Rect {
+    /// How wide a line is, for buttons that fit their words.
+    fn wide(&self, s: &str, size: f32, weight: u16) -> f32 {
+        self.gfx.shared.measure(s, size, weight, None).0.ceil()
+    }
+    /// Everything that can be clicked, and where. What comes first is on top.
+    fn spots(&self) -> Vec<(Spot, Rect)> {
         let (w, h) = self.size();
-        rect(64.0, h - FOOT, (w - 64.0 - 118.0).max(1.0), FOOT)
-    }
-    fn spot(&self, x: f32, y: f32) -> Option<Spot> {
-        for (i, s) in [Spot::Before, Spot::After, Spot::Open, Spot::Reveal, Spot::Close].into_iter().enumerate() {
-            if self.button(i).contains(x, y) {
-                return Some(s);
+        let a = self.area();
+        let mut v = vec![];
+        if self.full.is_none() {
+            let mut x = w - 8.0;
+            let mut top = |s: Spot, wide: f32, tall: f32| {
+                x -= wide;
+                v.push((s, rect(x, (HEAD - tall) / 2.0, wide, tall)));
+                // Closing is set apart by a line.
+                x -= if s == Spot::Close { 13.0 } else { 4.0 };
+            };
+            top(Spot::Close, BUTTON, BUTTON);
+            top(Spot::Reveal, BUTTON, BUTTON);
+            if self.facts.as_ref().is_some_and(|f| !f.folder) {
+                top(Spot::With, BUTTON, BUTTON);
+            }
+            top(Spot::Open, self.wide(tr("Open"), 13.0, 400) + 24.0, 28.0);
+            let y = h - FOOT + (FOOT - BUTTON) / 2.0;
+            let after = rect(w - 8.0 - BUTTON, y, BUTTON, BUTTON);
+            let n = self.wide(&self.position(), 12.0, 400).max(56.0) + 8.0;
+            let before = after.offset(-n - BUTTON, 0.0);
+            v.push((Spot::After, after));
+            v.push((Spot::Before, before));
+            if let (View::Text(_), Some(s)) = (&self.view, self.zoomed()) {
+                // The text is a window of its own, over all that is painted, so this cannot float there.
+                let n = self.wide(&s, 12.0, 400) + 20.0;
+                v.push((Spot::Zoom, rect(before.x - n - 8.0, y + 3.0, n, BUTTON - 6.0)));
             }
         }
-        if matches!(self.view, View::Media(_)) && y > self.area().bottom() {
-            return if self.bar().contains(x, y) { Some(Spot::Seek) } else { (x < 60.0).then_some(Spot::Play) };
+        let low = a.bottom() - GAP - PILL;
+        match &self.view {
+            View::Media(m) => {
+                let y = a.bottom() - 8.0 - BUTTON;
+                let mut right = a.right() - 12.0;
+                if m.film.is_some() {
+                    right -= BUTTON;
+                    v.push((Spot::Full, rect(right, y, BUTTON, BUTTON)));
+                }
+                right -= 76.0 + 8.0;
+                v.push((Spot::Volume, rect(right, y, 76.0, BUTTON)));
+                v.push((Spot::Sound, rect(right - BUTTON - 2.0, y, BUTTON, BUTTON)));
+                v.push((Spot::Play, rect(12.0, y, BUTTON, BUTTON)));
+                v.push((Spot::Seek, rect(16.0, y - 20.0, a.w - 32.0, 18.0)));
+            }
+            View::Picture { .. } | View::Pages { .. } | View::Deck(_) => {
+                if let Some(s) = self.zoomed() {
+                    let n = self.wide(&s, 12.0, 400) + 28.0;
+                    v.push((Spot::Zoom, rect(a.right() - GAP - n, low, n, PILL)));
+                }
+                if let Some(s) = self.leaf() {
+                    let n = self.wide(&s, 12.0, 400).max(88.0) + 8.0;
+                    let r = rect(a.x, low, a.w, PILL).center(n + 2.0 * BUTTON + 8.0, PILL);
+                    v.push((Spot::PageBefore, rect(r.x + 2.0, r.y + 2.0, BUTTON, BUTTON)));
+                    v.push((Spot::PageAfter, rect(r.right() - 2.0 - BUTTON, r.y + 2.0, BUTTON, BUTTON)));
+                }
+            }
+            View::Card(..) => v.push((Spot::Open, self.empty().3)),
+            _ => {}
         }
-        self.area().contains(x, y).then_some(Spot::Body)
+        v
+    }
+    fn spot(&self, x: f32, y: f32) -> Option<Spot> {
+        self.spots().into_iter().find(|s| s.1.contains(x, y)).map(|s| s.0).or_else(|| self.area().contains(x, y).then_some(Spot::Body))
+    }
+    fn at(&self, s: Spot) -> Option<Rect> {
+        self.spots().into_iter().find(|x| x.0 == s).map(|x| x.1)
+    }
+    /// Where the picture, the two lines and the button are if there is nothing to look into.
+    fn empty(&self) -> (Rect, Rect, Rect, Rect) {
+        let a = self.area();
+        let big = if matches!(&self.view, View::Card(Some(b), _) if b.w > 256 || b.h > 256) { 200.0 } else { 96.0 };
+        let all = big + 118.0;
+        let y = a.y + ((a.h - all) / 2.0).max(0.0);
+        let line = |y: f32, h: f32| rect(a.x + PAD, y, a.w - 2.0 * PAD, h);
+        let open = self.wide(tr("Open"), 13.0, 600) + 36.0;
+        (line(y, big), line(y + big + 16.0, 22.0), line(y + big + 40.0, 18.0), line(y + big + 78.0, 34.0).center(open, 34.0))
+    }
+
+    // What the buttons say.
+
+    /// `14 of 16`.
+    fn position(&self) -> String {
+        self.place.map(|p| format!("{} {} {}", p.at + 1, tr("of"), p.of)).unwrap_or_default()
+    }
+    /// Which page or slide of how many, and how many can be shown.
+    fn leaves(&self) -> Option<(usize, usize)> {
+        match &self.view {
+            View::Pages { sizes, page, .. } => Some((*page, sizes.len())),
+            View::Deck(s) => Some((s.at, s.deck.slides.len())),
+            _ => None,
+        }
+    }
+    fn leaf(&self) -> Option<String> {
+        let (i, _) = self.leaves().filter(|l| l.1 > 1)?;
+        let (word, all) = match &self.view {
+            View::Pages { from: Source::Pdf(pdf), .. } => (tr("Page"), pdf.pages),
+            View::Pages { sizes, .. } => (tr("Page"), sizes.len()),
+            View::Deck(s) => (tr("Slide"), s.deck.all),
+            _ => return None,
+        };
+        Some(format!("{word} {} {} {all}", i + 1, tr("of")))
+    }
+    /// How large it is shown, where that can be changed. For text and pages only while it is not the usual size.
+    fn zoomed(&self) -> Option<String> {
+        match &self.view {
+            View::Picture { b, size, real, zoom, .. } => {
+                let part = shown(b, *size, self.area()).0 * zoom.by / real.max(0.01) * 100.0;
+                let part = if part < 1.0 { "< 1%".into() } else { format!("{part:.0}%") };
+                Some(if zoom.by > 1.0 || part == "100%" { part } else { format!("{}{DOT}{part}", tr("Fit")) })
+            }
+            View::Text(_) | View::Pages { .. } => (self.large != 1.0).then(|| format!("{:.0}%", self.large * 100.0)),
+            _ => None,
+        }
+    }
+    /// The keys and what they do, for the strip at the bottom.
+    fn keys(&self) -> Vec<(&'static [&'static str], &'static str)> {
+        let pages = self.leaves().is_some_and(|l| l.1 > 1);
+        let film = matches!(&self.view, View::Media(m) if m.film.is_some());
+        let media = matches!(self.view, View::Media(_));
+        let turn = pages && !self.place.is_some_and(|p| p.aside);
+        let mut v: Vec<(&'static [&'static str], &'static str)> = vec![];
+        v.push(if matches!(self.view, View::List { folder: true, chosen: Some(_), .. }) {
+            (&["←", "→"], tr("Previous / next"))
+        } else if media || turn {
+            (&["↑", "↓"], tr("Previous / next"))
+        } else {
+            (&["←", "→", "↑", "↓"], tr("Previous / next"))
+        });
+        if pages {
+            v.push((if turn { &["←", "→", "PgUp", "PgDn"] } else { &["PgUp", "PgDn"] }, tr("Pages")));
+        }
+        if media {
+            v.push((&["K"], tr("Play / pause")));
+            v.push((&["←", "→"], tr("5 s back / on")));
+        }
+        if film {
+            v.push((&["F"], tr("Full screen")));
+        }
+        v.push((&["Enter"], tr("Open")));
+        v.push((&["Esc"], tr("Close")));
+        v
     }
 
     // What happens.
@@ -1011,16 +1350,48 @@ impl Viewer {
         match e {
             Ev::Size => self.paint(),
             Ev::Own => self.own = true,
+            Ev::Sized if std::mem::take(&mut self.own) => {
+                let (w, h) = self.size();
+                // Only the side that was dragged stays as it is.
+                let (w0, h0) = (self.habits.w, self.habits.h);
+                let m = screen(id(HWND(unsafe { MonitorFromWindow(hwnd(self.window), MONITOR_DEFAULTTONEAREST) }.0)));
+                let usual = card((m.w as f32 / s, m.h as f32 / s), (w0, h0));
+                if (w - usual.0).abs() > 2.0 {
+                    self.habits.w = Some(w.round());
+                }
+                if (h - usual.1).abs() > 2.0 {
+                    self.habits.h = Some(h.round());
+                }
+                self.remember();
+            }
+            Ev::Sized => {}
+            Ev::Usual(wide) => {
+                if wide {
+                    self.habits.w = None;
+                } else {
+                    self.habits.h = None;
+                }
+                self.remember();
+                self.resize();
+            }
             Ev::Dpi => {
                 self.scale = unsafe { GetDpiForWindow(hwnd(self.window)) }.max(96) as f32 / 96.0;
                 SCALE.set(self.scale);
                 self.paint();
             }
             Ev::Move(x, y) => {
+                // Windows repeats this whenever something changes below the pointer.
+                if std::mem::replace(&mut self.pointer, (x, y)) != (x, y) {
+                    self.awake();
+                }
+                if self.still.is_some_and(|(px, py)| (x - px).abs().max((y - py).abs()) as f32 >= 4.0 * s) {
+                    self.still = None;
+                }
                 if let Some((g, px, py)) = self.grab {
                     let (dx, dy) = ((x - px) as f32 / s, (y - py) as f32 / s);
                     match g {
                         Spot::Seek => self.seek(x as f32 / s),
+                        Spot::Volume => self.volume(x as f32 / s),
                         Spot::Body => self.drag(dx, dy),
                         _ => return,
                     }
@@ -1034,42 +1405,64 @@ impl Viewer {
                 let (x1, y1) = (x as f32 / s, y as f32 / s);
                 let Some(at) = self.spot(x1, y1) else { return };
                 self.grab = Some((at, x, y));
+                self.still = Some((x, y));
+                self.awake();
                 match at {
                     Spot::Before => self.step(-1),
                     Spot::After => self.step(1),
                     Spot::Open => self.open(),
+                    Spot::With => self.open_with(),
                     Spot::Reveal => {
                         crate::files::reveal(&self.path, self.files.as_ref());
                         self.close();
                     }
                     Spot::Close => self.close(),
+                    Spot::Zoom => self.usual_size((0.0, 0.0)),
+                    Spot::PageBefore => self.turn(-1),
+                    Spot::PageAfter => self.turn(1),
                     Spot::Play => self.pause(),
                     Spot::Seek => self.seek(x1),
-                    Spot::Body if matches!(self.view, View::Media(_)) => self.pause(),
+                    Spot::Volume => self.volume(x1),
+                    Spot::Sound => {
+                        self.habits.muted ^= true;
+                        self.sound();
+                        self.remember();
+                    }
+                    Spot::Full => self.fill_screen(self.full.is_none()),
+                    Spot::Body if matches!(self.view, View::Media(_)) => {
+                        let twice = Duration::from_millis(unsafe { GetDoubleClickTime() } as u64);
+                        // The second of two clicks takes back what the first did.
+                        self.pause();
+                        if self.clicked.take().is_some_and(|t| t.elapsed() < twice) {
+                            if matches!(&self.view, View::Media(m) if m.film.is_some()) {
+                                self.fill_screen(self.full.is_none());
+                            }
+                        } else {
+                            self.clicked = Some(Instant::now());
+                        }
+                    }
                     Spot::Body => self.press(x1, y1),
                 }
             }
-            Ev::Release => self.grab = None,
-            Ev::Wheel(by, x, y, aside) => self.wheel(by as f32 / 120.0, x as f32 / s, y as f32 / s, aside),
-            Ev::Key(k) => match VIRTUAL_KEY(k) {
-                VK_RETURN => self.enter(),
-                VK_LEFT => self.step(-1),
-                VK_RIGHT => self.step(1),
-                VK_BACK => {
-                    if let Some(p) = std::path::Path::new(&self.path).parent().map(|p| p.to_string_lossy().into_owned()) {
-                        self.show(p);
+            Ev::Release => {
+                let still = self.still.take().is_some();
+                match self.grab.take() {
+                    Some((Spot::Volume, ..)) => self.remember(),
+                    Some((Spot::Body, x, y)) if still && matches!(self.view, View::Picture { .. }) => {
+                        let a = self.area();
+                        self.usual_size((x as f32 / s - a.cx(), y as f32 / s - a.cy()));
                     }
+                    _ => {}
                 }
-                VK_ESCAPE | VK_SPACE => self.close(),
-                VK_UP => self.up_down(-1),
-                VK_DOWN => self.up_down(1),
-                VK_PRIOR => self.scroll(-self.area().h * 0.9),
-                VK_NEXT => self.scroll(self.area().h * 0.9),
-                VK_HOME => self.scroll(-1e9),
-                VK_END => self.scroll(1e9),
-                _ => {}
-            },
+            }
+            Ev::Wheel(by, x, y, aside, ctrl) => self.wheel(by as f32 / 120.0, x as f32 / s, y as f32 / s, aside, ctrl),
+            Ev::Key(k, ctrl, shift) => self.key(k, ctrl, shift),
+            Ev::Ask(Ask::Key(c), _) => {
+                let (k, ctrl, shift) = unchord(c);
+                self.key(k, ctrl, shift);
+            }
             Ev::Ask(Ask::Focus, _) => self.take_keys(),
+            Ev::Ask(Ask::Close, _) if self.full.is_some() => self.fill_screen(false),
             Ev::Ask(Ask::Close, _) | Ev::Close => self.close(),
             Ev::Ask(Ask::Toggle(p), _) if same(&p, &self.path) => self.close(),
             Ev::Ask(Ask::Toggle(p) | Ask::Switch(p), owner) => {
@@ -1087,16 +1480,69 @@ impl Viewer {
             }
             Ev::Tick(LATE) => {
                 // Better an empty window than none at all.
-                self.resize(600.0, 400.0);
                 self.paint();
                 self.appear();
             }
-            Ev::Tick(_) => self.paint_foot(),
+            Ev::Tick(_) => self.paint_over(),
+        }
+    }
+    fn key(&mut self, k: u16, ctrl: bool, shift: bool) {
+        let v = VIRTUAL_KEY(k);
+        let media = matches!(self.view, View::Media(_));
+        if rules::wants(rules::ZOOMS, k, ctrl, shift) {
+            let by = match v {
+                VK_OEM_PLUS | VK_ADD => 1,
+                VK_OEM_MINUS | VK_SUBTRACT => -1,
+                _ => 0,
+            };
+            return self.zoom(by);
+        }
+        let turn = self.leaves().is_some_and(|l| l.1 > 1);
+        let aside = self.place.is_some_and(|p| p.aside);
+        match v {
+            VK_RETURN if ctrl => self.open_with(),
+            VK_RETURN => self.enter(),
+            VK_LEFT | VK_RIGHT => {
+                let by = if v == VK_LEFT { -1 } else { 1 };
+                match () {
+                    _ if media => self.skip(by as f64 * 5.0),
+                    _ if turn && !aside => self.turn(by),
+                    _ => self.step(by),
+                }
+            }
+            VK_K if media => self.pause(),
+            VK_F if matches!(&self.view, View::Media(m) if m.film.is_some()) => self.fill_screen(self.full.is_none()),
+            VK_BACK => {
+                if let Some(p) = std::path::Path::new(&self.path).parent().map(|p| p.to_string_lossy().into_owned()) {
+                    self.show(p);
+                }
+            }
+            VK_ESCAPE if self.full.is_some() => self.fill_screen(false),
+            VK_ESCAPE | VK_SPACE => self.close(),
+            VK_UP => self.up_down(-1),
+            VK_DOWN => self.up_down(1),
+            VK_PRIOR | VK_NEXT => {
+                let by = if v == VK_PRIOR { -1.0 } else { 1.0 };
+                if turn {
+                    self.turn(by as i32);
+                } else {
+                    self.scroll(by * self.area().h * 0.9);
+                }
+            }
+            VK_HOME => self.scroll(-1e9),
+            VK_END => self.scroll(1e9),
+            _ => {}
         }
     }
     fn close(&mut self) {
+        // Whatever other programs and the parts of Windows for films take to let go, nothing of this stays behind.
+        look::thread("end", || {
+            std::thread::sleep(Duration::from_secs(2));
+            let _ = unsafe { TerminateProcess(GetCurrentProcess(), 0) };
+        });
         // At once; what takes time to let go comes after.
         unsafe {
+            look::want(self.window, 0);
             if look::front() == self.window {
                 let _ = SetForegroundWindow(hwnd(self.owner.load(Relaxed)));
             }
@@ -1113,14 +1559,45 @@ impl Viewer {
         crate::files::open(&self.path, self.files.as_ref());
         self.close();
     }
+    /// Let the user choose the program.
+    fn open_with(&mut self) {
+        if self.facts.as_ref().is_some_and(|f| !f.folder) {
+            util::earn_foreground();
+            util::run("rundll32.exe", &format!("shell32.dll,OpenAs_RunDLL {}", self.path), false);
+            self.close();
+        }
+    }
+    fn remember(&self) {
+        if let Ok(b) = serde_json::to_vec(&self.habits) {
+            let _ = std::fs::write(habits(), b);
+        }
+    }
     fn point(&mut self, at: Option<Spot>) {
         if at != self.hover {
             self.hover = at;
             self.paint_head();
             self.paint_foot();
+            self.paint_over();
+            if matches!(self.view, View::Card(..)) {
+                self.paint_body();
+            }
         }
     }
+    /// The controls of a film come back when the pointer moves or a key is pressed.
+    fn awake(&mut self) {
+        let was = self.quiet();
+        self.moved = Instant::now();
+        if was {
+            self.paint_over();
+        }
+    }
+    /// Whether nothing but the film should be seen.
+    fn quiet(&self) -> bool {
+        let busy = self.grab.is_some() || self.hover.is_some_and(|h| h != Spot::Body);
+        matches!(&self.view, View::Media(m) if m.film.is_some() && m.playing()) && !busy && self.moved.elapsed() > QUIET
+    }
     fn pause(&mut self) {
+        self.awake();
         if let View::Media(m) = &self.view {
             let (at, all) = m.time();
             if all > 0.0 && at >= all - 0.05 {
@@ -1129,19 +1606,43 @@ impl Viewer {
             if let View::Media(m) = &self.view {
                 let _ = if m.playing() { m.player.Pause() } else { m.player.Play() };
             }
-            self.paint_foot();
+            self.paint_over();
         }
     }
     fn seek(&mut self, x: f32) {
-        let b = self.bar();
-        self.seek_to(((x - b.x) / b.w).clamp(0.0, 1.0));
-        self.paint_foot();
-    }
-    fn seek_to(&self, part: f32) {
+        let Some(b) = self.at(Spot::Seek) else { return };
         if let View::Media(m) = &self.view {
-            let t = TimeSpan { Duration: (m.time().1 * part as f64 * 1e7) as i64 };
+            self.seek_to(m.time().1 * ((x - b.x) / b.w).clamp(0.0, 1.0) as f64);
+        }
+        self.paint_over();
+    }
+    /// So many seconds on, or back.
+    fn skip(&mut self, by: f64) {
+        self.awake();
+        if let View::Media(m) = &self.view {
+            let (at, all) = m.time();
+            self.seek_to((at + by).clamp(0.0, all));
+        }
+        self.paint_over();
+    }
+    fn seek_to(&self, seconds: f64) {
+        if let View::Media(m) = &self.view {
+            let t = TimeSpan { Duration: (seconds * 1e7) as i64 };
             let _ = m.player.PlaybackSession().and_then(|s| s.SetPosition(t));
         }
+    }
+    fn volume(&mut self, x: f32) {
+        let Some(b) = self.at(Spot::Volume) else { return };
+        self.habits.volume = ((x - b.x - 6.0) / (b.w - 12.0)).clamp(0.0, 1.0) as f64;
+        self.habits.muted = false;
+        self.sound();
+    }
+    fn sound(&self) {
+        if let View::Media(m) = &self.view {
+            let _ = m.player.SetVolume(self.habits.volume);
+            let _ = m.player.SetIsMuted(self.habits.muted);
+        }
+        self.paint_over();
     }
     /// Show the next file, or the one before: in the order of Explorer if it is shown there, else by name.
     fn step(&self, by: i32) {
@@ -1174,8 +1675,7 @@ impl Viewer {
                 *at = at.min(y).max(y + ROW + 2.0 * GAP - a.h).max(0.0);
                 self.paint_body();
             }
-            View::Pages { .. } | View::List { .. } | View::Table { .. } | View::Deck(_) | View::Text(_) => self.scroll(by as f32 * 60.0),
-            // Nothing to move in here, so they do what they do in a list of files.
+            // As in the list of files.
             _ => self.step(by),
         }
     }
@@ -1209,43 +1709,127 @@ impl Viewer {
                 let i = ((y - GAP + s.strip) / s.tall()).max(0.0) as usize;
                 self.go(i);
             }
+            View::Deck(_) => self.turn(1),
+            _ => {}
+        }
+    }
+    /// Show this page or slide.
+    fn go(&mut self, i: usize) {
+        let h = self.area().h;
+        match &mut self.view {
             View::Deck(s) => {
-                let i = s.at + 1;
-                self.go(i);
+                s.at = i.min(s.deck.slides.len().saturating_sub(1));
+                // Its small picture comes into view, with those around it.
+                let (y, tall) = (s.at as f32 * s.tall(), s.tall());
+                s.strip = s.strip.min(y - tall).max(y + 2.0 * tall + GAP - h);
+                s.settle(h);
+            }
+            View::Pages { sizes, page, at, .. } => {
+                *page = i.min(sizes.len().saturating_sub(1));
+                at.1 = 0.0;
+            }
+            _ => return,
+        }
+        self.paint_body();
+        self.paint_over();
+    }
+    /// One page or slide on, or back.
+    fn turn(&mut self, by: i32) {
+        if let Some((i, n)) = self.leaves() {
+            let to = i.saturating_add_signed(by as isize).min(n.saturating_sub(1));
+            if to != i {
+                self.go(to);
+            }
+        }
+    }
+    /// The wheel turns pages, one for each step of it. A page larger than the stage is read to its end first.
+    fn turn_wheel(&mut self, by: f32) {
+        let a = self.area();
+        if let View::Pages { sizes, page, at, .. } = &mut self.view {
+            let free = leaf_at(sizes, *page, a, self.large, *at).1 .1;
+            let edge = if by < 0.0 { at.1 >= free - 0.5 } else { at.1 <= 0.5 };
+            if !edge {
+                at.1 = (at.1 - by * 90.0).clamp(0.0, free);
+                self.turned = 0.0;
+                return self.paint_body();
+            }
+        }
+        self.turned -= by;
+        if self.turned.abs() < 1.0 {
+            return;
+        }
+        let (n, was) = (self.turned.trunc() as i32, self.leaves());
+        self.turned = 0.0;
+        self.turn(n);
+        if n < 0 && self.leaves() != was {
+            // Backwards it is read from its end.
+            self.scroll(1e6);
+        }
+    }
+    /// From what fits to the real size of a picture, with this point in the middle, and back. Text and pages: the usual size.
+    fn usual_size(&mut self, at: (f32, f32)) {
+        let a = self.area();
+        match &mut self.view {
+            View::Picture { b, size, real, zoom, .. } => {
+                let shown = shown(b, *size, a);
+                *zoom = zoom.toggled(*real / shown.0.max(0.01), at).moved(0.0, 0.0, shown, (a.w, a.h));
+                self.paint_body();
+                self.paint_over();
+            }
+            _ => self.zoom(0),
+        }
+    }
+    /// One step larger or smaller, or as usual.
+    fn zoom(&mut self, by: i32) {
+        match &self.view {
+            View::Picture { .. } if by == 0 => {
+                if let View::Picture { zoom, .. } = &mut self.view {
+                    *zoom = Zoom::default();
+                }
+                self.paint_body();
+                self.paint_over();
+            }
+            View::Picture { .. } => self.zoom_picture(by as f32, (0.0, 0.0)),
+            View::Text(_) | View::Pages { .. } => {
+                self.large = rules::resize(self.large, by);
+                if let View::Text(h) = &self.view {
+                    zoom_text(*h, self.large);
+                }
+                self.paint();
             }
             _ => {}
         }
     }
-    /// Show this slide.
-    fn go(&mut self, i: usize) {
-        let h = self.area().h;
-        let View::Deck(s) = &mut self.view else { return };
-        s.at = i.min(s.deck.slides.len().saturating_sub(1));
-        // Its small picture comes into view, with those around it.
-        let (y, tall) = (s.at as f32 * s.tall(), s.tall());
-        s.strip = s.strip.min(y - tall).max(y + 2.0 * tall + GAP - h);
-        s.settle(h);
-        self.count();
-        self.paint_head();
-        self.paint_body();
-    }
-    fn wheel(&mut self, by: f32, x: f32, y: f32, aside: bool) {
+    fn zoom_picture(&mut self, steps: f32, at: (f32, f32)) {
         let a = self.area();
+        if let View::Picture { b, size, real, zoom, .. } = &mut self.view {
+            let shown = shown(b, *size, a);
+            // Up to sixteen times what it really is.
+            *zoom = zoom.at(1.2f32.powf(steps), at, 16.0 * *real / shown.0.max(0.01)).moved(0.0, 0.0, shown, (a.w, a.h));
+            self.paint_body();
+            self.paint_over();
+        }
+    }
+    fn wheel(&mut self, by: f32, x: f32, y: f32, aside: bool, ctrl: bool) {
+        let a = self.area();
+        // Two fingers on a touchpad arrive as many small steps with Ctrl.
+        let fine = if ctrl && by.abs() < 1.0 { by * 3.0 } else { by };
         match &mut self.view {
-            View::Picture { b, size, zoom, .. } => {
-                let shown = shown(b, *size, a);
-                *zoom = zoom.at(1.25f32.powf(by), (x - a.cx(), y - a.cy())).moved(0.0, 0.0, shown, (a.w, a.h));
-                self.paint_body();
-            }
-            View::Deck(s) if x >= strip(&s.deck) => {
-                self.turned -= by;
+            View::Picture { .. } => self.zoom_picture(fine, (x - a.cx(), y - a.cy())),
+            View::Text(_) | View::Pages { .. } if ctrl => {
+                self.turned += fine;
                 let n = self.turned.trunc();
                 self.turned -= n;
                 if n != 0.0 {
-                    let to = (s.at as f32 + n).max(0.0) as usize;
-                    self.go(to);
+                    self.zoom(n as i32);
                 }
             }
+            View::Pages { at, .. } if aside => {
+                at.0 -= by * 90.0;
+                self.scroll(0.0);
+            }
+            View::Pages { .. } => self.turn_wheel(by),
+            View::Deck(s) if x >= strip(&s.deck) => self.turn_wheel(by),
             View::Deck(s) => {
                 s.strip -= by * 90.0;
                 s.settle(a.h);
@@ -1274,10 +1858,14 @@ impl Viewer {
     fn drag(&mut self, dx: f32, dy: f32) {
         let a = self.area();
         match &mut self.view {
-            View::Picture { b, size, zoom, .. } => {
+            View::Picture { b, size, zoom, .. } if zoom.by > 1.0 => {
                 let shown = shown(b, *size, a);
                 *zoom = zoom.moved(dx, dy, shown, (a.w, a.h));
                 self.paint_body();
+            }
+            View::Pages { at, .. } => {
+                at.0 -= dx;
+                self.scroll(-dy);
             }
             View::Table { .. } => self.slide_table(dx, dy),
             _ => {}
@@ -1285,38 +1873,31 @@ impl Viewer {
     }
     fn scroll(&mut self, by: f32) {
         let a = self.area();
-        let tall = match &mut self.view {
-            View::Pages { pdf, .. } => pages(pdf, a.w).last().map_or(0.0, |r| r.bottom() + GAP),
-            View::List { items, .. } => items.len() as f32 * ROW + 2.0 * GAP,
-            View::Table { .. } => return self.slide_table(0.0, -by),
-            View::Deck(s) => {
-                s.settle(a.h);
-                let to = match by {
-                    b if b <= -1e9 => 0,
-                    b if b >= 1e9 => usize::MAX,
-                    b if b < 0.0 => s.at.saturating_sub(1),
-                    b if b > 0.0 => s.at + 1,
-                    _ => return,
-                };
-                return self.go(to);
+        match &mut self.view {
+            // To the first or the last one.
+            View::Pages { .. } | View::Deck(_) if by.abs() >= 1e9 => return self.go(if by < 0.0 { 0 } else { usize::MAX }),
+            View::Pages { sizes, page, at, .. } => {
+                let free = leaf_at(sizes, *page, a, self.large, *at).1;
+                *at = (at.0.clamp(0.0, free.0), (at.1 + by).clamp(0.0, free.1));
             }
+            View::Deck(s) => s.settle(a.h),
+            View::List { items, at, .. } => {
+                let tall = items.len() as f32 * ROW + 2.0 * GAP;
+                *at = (*at + by).clamp(0.0, (tall - a.h).max(0.0));
+            }
+            View::Table { .. } => return self.slide_table(0.0, -by),
             View::Text(h) => {
                 let how = match by {
                     b if b <= -1e9 => SB_TOP,
                     b if b >= 1e9 => SB_BOTTOM,
-                    b if b < -90.0 => SB_PAGEUP,
-                    b if b > 90.0 => SB_PAGEDOWN,
-                    b if b < 0.0 => SB_LINEUP,
-                    b if b > 0.0 => SB_LINEDOWN,
+                    b if b < 0.0 => SB_PAGEUP,
+                    b if b > 0.0 => SB_PAGEDOWN,
                     _ => return,
                 };
                 unsafe { SendMessageW(*h, WM_VSCROLL, Some(WPARAM(how.0 as usize)), Some(LPARAM(0))) };
                 return;
             }
             _ => return,
-        };
-        if let View::Pages { at, .. } | View::List { at, .. } = &mut self.view {
-            *at = (*at + by).clamp(0.0, (tall - a.h).max(0.0));
         }
         self.paint_body();
     }
@@ -1325,11 +1906,19 @@ impl Viewer {
 
     fn paint(&mut self) {
         let (w, h) = self.size();
-        let _ = self.back.SetSize(Vector2 { X: w * self.scale, Y: h * self.scale });
+        let _ = self.ground.SetSize(Vector2 { X: w * self.scale, Y: h * self.scale });
+        let _ = self.back.SetColor(shade(match &self.view {
+            View::Media(_) => Color::BLACK,
+            View::Picture { .. } | View::Pages { .. } | View::Deck(_) => self.tones.stage,
+            View::Text(_) if self.sheet().is_some() => self.tones.stage,
+            View::Text(_) => self.tones.paper,
+            _ => self.pal.solid,
+        }));
         self.paint_head();
         self.scroll(0.0);
         self.paint_body();
         self.paint_foot();
+        self.paint_over();
         let a = self.area();
         let i = self.inside();
         match &self.view {
@@ -1358,26 +1947,54 @@ impl Viewer {
             }
         }
     }
+    /// A button that is only a sign. `can`: it would do something.
+    fn sign(&self, p: &Painter, s: Spot, glyph: char, r: Rect, can: bool) {
+        let c = self.pal;
+        let on = can && self.hover == Some(s);
+        if on {
+            p.fill(r, 6.0, c.track);
+        }
+        p.icon(glyph, r, 14.0, if on { c.text } else { c.dim.alpha(if can { c.dim.a } else { 0.3 }) });
+    }
     fn paint_head(&self) {
+        let _ = self.head.visual.SetIsVisible(self.full.is_none());
+        if self.full.is_some() {
+            return;
+        }
         let c = self.pal;
         let line = |size, weight, color| TextStyle { size, weight, align: Align::Left, color, wrap: false };
+        let spots: Vec<_> = self.spots().into_iter().filter(|s| s.1.y < HEAD).collect();
+        let left = spots.iter().map(|s| s.1.x).fold(self.size().0, f32::min);
+        BUTTONS.set(self.size().0 - left + 6.0);
         self.layer_at(&self.head, rect(0.0, 0.0, self.size().0, HEAD), |p| {
-            let mut a = p.area().inset(14.0, 0.0);
-            a.cut_right(BUTTON * 5.0);
-            let i = a.cut_left(26.0).center(26.0, 26.0);
+            let all = p.area();
+            p.fill(all, 0.0, c.solid);
+            p.fill(rect(0.0, HEAD - 1.0, all.w, 1.0), 0.0, c.line);
+            let i = rect(16.0, 0.0, 20.0, HEAD).center(20.0, 20.0);
             match &self.icon {
                 Some(b) => p.image_fit(b, i, 1.0),
                 None => p.icon(g::FILE, i, 18.0, c.dim),
             }
-            a.cut_left(10.0);
-            p.text(file_name(&self.path), rect(a.x, 8.0, a.w, 20.0), line(13.5, 600, c.text));
-            p.text(&self.about(), rect(a.x, 27.0, a.w, 16.0), line(11.5, 400, c.dim));
-            for (n, (s, gl)) in [(Spot::Before, g::LEFT), (Spot::After, g::RIGHT), (Spot::Open, g::WINDOW), (Spot::Reveal, g::FOLDER), (Spot::Close, g::CLOSE)].into_iter().enumerate() {
-                let r = self.button(n);
-                if self.hover == Some(s) {
-                    p.fill(r.inset(2.0, 2.0), 9.0, c.track);
+            let a = rect(48.0, 0.0, (left - 60.0).max(1.0), HEAD);
+            p.text(file_name(&self.path), rect(a.x, 4.0, a.w, 21.0), line(14.0, 600, c.text));
+            p.text(&self.about(), rect(a.x, 25.0, a.w, 17.0), line(12.0, 400, c.faint));
+            for (s, r) in spots {
+                match s {
+                    Spot::Open => {
+                        if self.hover == Some(s) {
+                            p.fill(r, 6.0, c.track);
+                        }
+                        p.stroke(r, 6.0, 1.0, c.text.alpha(0.18));
+                        p.text(tr("Open"), r, TextStyle { align: Align::Center, ..line(13.0, 400, c.text) });
+                    }
+                    Spot::With => self.sign(p, s, g::WITH, r, true),
+                    Spot::Reveal => self.sign(p, s, g::FOLDER, r, true),
+                    Spot::Close => {
+                        p.fill(rect(r.x - 7.0, r.cy() - 8.0, 1.0, 16.0), 0.0, c.text.alpha(0.12));
+                        self.sign(p, s, g::CLOSE, r, true);
+                    }
+                    _ => {}
                 }
-                p.icon(gl, r, 14.0, if self.hover == Some(s) { c.text } else { c.dim });
             }
         });
     }
@@ -1386,51 +2003,178 @@ impl Viewer {
         let Some(f) = &self.facts else { return String::new() };
         let size = if f.folder { String::new() } else { bytes(f.size) };
         let day = f.changed.map(|t| Date::from_days(t.div_euclid(86400))).map(|d| format!("{} {}", long_date(d), d.y)).unwrap_or_default();
-        [&f.sort, &self.more, &size, &day].into_iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join("  ·  ")
+        [&f.sort, &size, &self.more, &day].into_iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(DOT)
     }
     fn paint_foot(&self) {
-        let (View::Media(m), (w, h)) = (&self.view, self.size()) else {
-            let _ = self.foot.visual.SetIsVisible(false);
+        let _ = self.foot.visual.SetIsVisible(self.full.is_none());
+        if self.full.is_some() {
             return;
-        };
-        let _ = self.foot.visual.SetIsVisible(true);
-        let (c, (at, all)) = (self.pal, m.time());
+        }
+        let ((w, h), c) = (self.size(), self.pal);
+        let spots: Vec<_> = self.spots().into_iter().filter(|s| s.1.y >= h - FOOT).map(|(s, r)| (s, r.offset(0.0, FOOT - h))).collect();
+        let left = spots.iter().map(|s| s.1.x).fold(w, f32::min);
         self.layer_at(&self.foot, rect(0.0, h - FOOT, w, FOOT), |p| {
-            let b = rect(14.0, (FOOT - BUTTON) / 2.0, BUTTON, BUTTON);
-            p.fill(b, BUTTON / 2.0, if self.hover == Some(Spot::Play) { c.track } else { c.card });
-            p.icon(if m.playing() { g::PAUSE } else { g::PLAY }, b, 14.0, c.text);
-            let r = self.bar();
-            let t = rect(r.x, FOOT / 2.0 - 2.5, r.w, 5.0);
-            p.fill(t, 2.5, c.track);
-            let part = if all > 0.0 { (at / all) as f32 } else { 0.0 };
-            p.fill(rect(t.x, t.y, t.w * part, t.h), 2.5, c.accent);
-            p.circle(t.x + t.w * part, t.cy(), if self.hover == Some(Spot::Seek) { 7.0 } else { 5.0 }, c.accent);
-            let s = format!("{} / {}", clock(at as i64), clock(all as i64));
-            p.text(&s, rect(r.right() + 8.0, 0.0, w - r.right() - 22.0, FOOT), TextStyle { size: 11.5, weight: 400, align: Align::Right, color: c.dim, wrap: false });
+            let all = p.area();
+            p.fill(all, 0.0, c.solid);
+            p.fill(rect(0.0, 0.0, all.w, 1.0), 0.0, c.line);
+            let line = |align, color| TextStyle { size: 12.0, weight: 400, align, color, wrap: false };
+            // As many keys as there is room for.
+            let mut x = 16.0;
+            for (keys, what) in self.keys() {
+                let caps: Vec<f32> = keys.iter().map(|k| (p.measure(k, 12.0, 400) + 12.0).ceil().max(20.0)).collect();
+                let words = p.measure(what, 12.0, 400).ceil() + 2.0;
+                if x + caps.iter().map(|w| w + 4.0).sum::<f32>() + 2.0 + words > left - 12.0 {
+                    break;
+                }
+                for (k, wide) in keys.iter().zip(caps) {
+                    let r = rect(x, (FOOT - 18.0) / 2.0, wide, 18.0);
+                    p.fill(r, 4.0, c.track);
+                    p.text(k, r, line(Align::Center, c.dim));
+                    x += wide + 4.0;
+                }
+                p.text(what, rect(x + 2.0, 0.0, words, FOOT), line(Align::Left, c.faint));
+                x += 2.0 + words + 16.0;
+            }
+            let (mut from, mut to) = (0.0, 0.0);
+            for (s, r) in spots {
+                match s {
+                    Spot::Before => {
+                        self.sign(p, s, g::UP, r, self.place.is_none_or(|p| p.at > 0));
+                        from = r.right();
+                    }
+                    Spot::After => {
+                        self.sign(p, s, g::DOWN, r, self.place.is_none_or(|p| p.at + 1 < p.of));
+                        to = r.x;
+                    }
+                    Spot::Zoom => {
+                        p.fill(r, r.h / 2.0, if self.hover == Some(s) { c.text.alpha(0.14) } else { c.track });
+                        p.text(&self.zoomed().unwrap_or_default(), r, line(Align::Center, c.dim));
+                    }
+                    _ => {}
+                }
+            }
+            p.text(&self.position(), rect(from, 0.0, to - from, FOOT), line(Align::Center, c.dim));
         });
+    }
+    /// What floats at the bottom of the stage.
+    fn paint_over(&self) {
+        let (a, c) = (self.area(), self.pal);
+        let media = matches!(self.view, View::Media(_));
+        let any = media || self.leaf().is_some() || self.zoomed().is_some() && !matches!(self.view, View::Text(_));
+        let show = any && !self.quiet();
+        let _ = self.over.visual.SetIsVisible(show);
+        if !show {
+            return;
+        }
+        let tall = if media { CONTROLS } else { PILL + 2.0 * GAP }.min(a.h);
+        let at = rect(a.x, a.bottom() - tall, a.w, tall);
+        let spots: Vec<_> = self.spots().into_iter().filter(|s| s.1.y >= at.y && s.1.bottom() <= at.bottom()).map(|(s, r)| (s, r.offset(-at.x, -at.y))).collect();
+        let find = |s: Spot| spots.iter().find(|x| x.0 == s).map(|x| x.1);
+        let line = |color| TextStyle { size: 12.0, weight: 400, align: Align::Center, color, wrap: false };
+        self.layer_at(&self.over, at, |p| {
+            if let View::Media(m) = &self.view {
+                return self.controls(p, m, &find);
+            }
+            let pill = |p: &Painter, r: Rect| {
+                for (i, dark) in [(3.0, 0.05), (2.0, 0.07), (1.0, 0.09)] {
+                    p.fill(r.inset(-i, -i).offset(0.0, 1.0), r.h, Color::BLACK.alpha(dark));
+                }
+                p.fill(r, r.h / 2.0, c.solid);
+                p.stroke(r, r.h / 2.0, 1.0, c.line);
+            };
+            if let (Some(l), Some(r), Some(words), Some((i, n))) = (find(Spot::PageBefore), find(Spot::PageAfter), self.leaf(), self.leaves()) {
+                pill(p, rect(l.x - 2.0, l.y - 2.0, r.right() - l.x + 4.0, PILL));
+                for (s, r, gl, can) in [(Spot::PageBefore, l, g::LEFT, i > 0), (Spot::PageAfter, r, g::RIGHT, i + 1 < n)] {
+                    let on = can && self.hover == Some(s);
+                    if on {
+                        p.circle(r.cx(), r.cy(), BUTTON / 2.0, c.track);
+                    }
+                    p.icon(gl, r, 12.0, if on { c.text } else { c.dim.alpha(if can { c.dim.a } else { 0.3 }) });
+                }
+                p.text(&words, rect(l.right(), l.y, r.x - l.right(), l.h), line(c.dim));
+            }
+            if let (Some(r), Some(words)) = (find(Spot::Zoom), self.zoomed()) {
+                pill(p, r);
+                let on = self.hover == Some(Spot::Zoom);
+                if on {
+                    p.fill(r.inset(2.0, 2.0), r.h, c.track);
+                }
+                p.text(&words, r, line(if on { c.text } else { c.dim }));
+            }
+        });
+    }
+    /// Light on dark in both themes, as they lie on the film.
+    fn controls(&self, p: &Painter, m: &Media, find: &dyn Fn(Spot) -> Option<Rect>) {
+        let (ink, dim) = (Color::WHITE, Color::WHITE.alpha(0.8));
+        let all = p.area();
+        p.fill_gradient(all, 0.0, &[(0.0, Color::BLACK.alpha(0.0)), (1.0, Color::BLACK.alpha(0.6))], false);
+        let (at, whole) = m.time();
+        let slider = |r: Rect, part: f32, s: Spot| {
+            let on = self.hover == Some(s) || matches!(self.grab, Some((g, ..)) if g == s);
+            let t = rect(r.x, r.cy() - 2.0, r.w, 4.0);
+            p.fill(t, 2.0, ink.alpha(0.3));
+            p.fill(rect(t.x, t.y, t.w * part, t.h), 2.0, if s == Spot::Seek { self.pal.accent } else { ink });
+            if on || s == Spot::Volume {
+                p.circle(t.x + t.w * part, t.cy(), 6.0, ink);
+            }
+        };
+        let sign = |s: Spot, gl: char| {
+            if let Some(r) = find(s) {
+                if self.hover == Some(s) {
+                    p.fill(r, 6.0, ink.alpha(0.15));
+                }
+                p.icon(gl, r, 15.0, ink);
+            }
+        };
+        if let Some(r) = find(Spot::Seek) {
+            slider(r, if whole > 0.0 { (at / whole).clamp(0.0, 1.0) as f32 } else { 0.0 }, Spot::Seek);
+        }
+        sign(Spot::Play, if m.playing() { g::PAUSE } else { g::PLAY });
+        if let Some(r) = find(Spot::Play) {
+            let s = format!("{} / {}", clock(at as i64), clock(whole as i64));
+            p.text(&s, rect(r.right() + 8.0, r.y, 200.0, r.h), TextStyle { size: 12.0, weight: 400, align: Align::Left, color: dim, wrap: false });
+        }
+        let loud = if self.habits.muted { 0.0 } else { self.habits.volume as f32 };
+        sign(Spot::Sound, if loud == 0.0 { g::MUTE } else { g::VOLUME[(loud * 3.0).ceil() as usize] });
+        if let Some(r) = find(Spot::Volume) {
+            slider(r.inset(6.0, 0.0), loud, Spot::Volume);
+        }
+        sign(Spot::Full, if self.full.is_some() { g::SMALLER } else { g::FULL });
     }
     fn paint_body(&mut self) {
         let (a, c, scale) = (self.area(), self.pal, self.scale);
         let (turn, wire) = (self.turn, self.wire.clone());
-        if let View::Pages { pdf, ready, asked, wide, at } = &mut self.view {
-            let all = pages(pdf, a.w);
-            let w = (all.first().map_or(1.0, |r| r.w) * scale).round() as u32;
+        let large_as = self.large;
+        if let View::Pages { from, sizes, ready, asked, wide, page, .. } = &mut self.view {
+            // The pages of a comic have the size they have, those of a PDF are drawn to measure.
+            let drawn = matches!(from, Source::Pdf(_));
+            if let Source::Comic(c) = from {
+                c.now.store(*page, Relaxed);
+            }
+            // As sharp as it is shown, within reason.
+            let sharp = |i: usize| {
+                let r = leaf_at(sizes, i, a, large_as, (0.0, 0.0)).0;
+                (r.w * scale * (PAGE / (r.w.max(r.h) * scale)).min(1.0)).round().max(1.0) as u32
+            };
+            let w = sharp(*page);
             if *wide != w {
                 // The old ones stay until the sharp ones come.
                 *wide = w;
                 asked.clear();
-                ready.retain(|i, _| all.get(*i).is_some_and(|r| r.bottom() > *at && r.y < *at + a.h));
             }
-            // Those in view, and the one after.
-            let near: Vec<usize> = (0..all.len()).filter(|i| all[*i].bottom() > *at - a.h * 0.3 && all[*i].y < *at + a.h * 1.6).collect();
+            // The one shown first, then its neighbours.
+            let near: Vec<usize> = [Some(*page), page.checked_add(1), page.checked_sub(1)].into_iter().flatten().filter(|i| *i < sizes.len()).collect();
             ready.retain(|i, _| near.contains(i));
-            let missing: Vec<(usize, u32)> =
-                near.iter().map(|i| (*i, (all[*i].w * scale).round() as u32)).filter(|(i, w)| ready.get(i).is_none_or(|b| b.w.abs_diff(*w) > 2) && asked.insert(*i)).collect();
+            let missing: Vec<(usize, u32)> = near.iter().map(|i| (*i, sharp(*i))).filter(|(i, w)| ready.get(i).is_none_or(|b| drawn && b.w.abs_diff(*w) > 2) && asked.insert(*i)).collect();
             if !missing.is_empty() {
-                let (pdf, wire) = (pdf.clone(), wire.clone());
+                let (from, wire) = (from.clone(), wire.clone());
                 look::thread("pages", move || {
                     for (i, w) in missing {
-                        if !wire.send(News::Page(turn, i, pdf.page(i, w).ok())) {
+                        let p = match &from {
+                            Source::Pdf(p) => p.page(i, w).ok(),
+                            Source::Comic(c) => c.page(i),
+                        };
+                        if !wire.send(News::Page(turn, i, p)) {
                             return;
                         }
                     }
@@ -1466,12 +2210,13 @@ impl Viewer {
                 });
             }
         }
+        let (sheet, empty) = (self.sheet(), matches!(self.view, View::Card(..)).then(|| self.empty()));
         let center = |size, weight, color| TextStyle { size, weight, align: Align::Center, color, wrap: false };
         self.layer_at(&self.body, a, |p| {
             let r = p.area();
             match &self.view {
                 View::Wait => p.text(tr("Loading…"), r, center(13.0, 400, c.faint)),
-                View::Picture { b, size, zoom, clear } => {
+                View::Picture { b, size, zoom, clear, .. } => {
                     let (w, h) = shown(b, *size, a);
                     let to = r.center(w * zoom.by, h * zoom.by).offset(zoom.x, zoom.y);
                     p.clip(r);
@@ -1481,16 +2226,12 @@ impl Viewer {
                     p.image_fit(b, to, 1.0);
                     p.unclip();
                 }
-                View::Pages { pdf, ready, at, .. } => {
-                    for (i, q) in pages(pdf, r.w).into_iter().enumerate() {
-                        let q = q.offset(0.0, -at);
-                        if !p.sees(q) {
-                            continue;
-                        }
-                        p.fill(q, 2.0, Color::WHITE);
-                        if let Some(b) = ready.get(&i) {
-                            p.image_fit(b, q, 1.0);
-                        }
+                View::Pages { from, sizes, ready, page, at, .. } => {
+                    let q = leaf_at(sizes, *page, a, large_as, *at).0;
+                    under(p, q);
+                    p.fill(q, 4.0, if matches!(from, Source::Pdf(_)) { Color::WHITE } else { c.track });
+                    if let Some(b) = ready.get(page) {
+                        p.image(b, q, 4.0, 1.0);
                     }
                 }
                 View::List { items, all, at, chosen, .. } => {
@@ -1574,6 +2315,7 @@ impl Viewer {
                         }
                     }
                     let q = large(&s.deck, a);
+                    under(p, q);
                     // Until it is sharp, the small one does.
                     match s.large.get(&s.at).or(s.small.get(&s.at)) {
                         Some(b) => p.image_part(b, q, [0.0; 4]),
@@ -1581,20 +2323,28 @@ impl Viewer {
                     }
                 }
                 View::Media(m) if m.film.is_none() => match &m.art {
-                    Some(b) => p.image_fit(b, r.center((r.w - 48.0).min(260.0), (r.h - 32.0).min(260.0)), 1.0),
-                    None => p.icon(g::SPEAKER, r, 56.0, c.dim),
+                    Some(b) => p.image_fit(b, r.inset(0.0, CONTROLS / 2.0).center((r.w - 48.0).min(260.0), (r.h - CONTROLS).clamp(1.0, 260.0)), 1.0),
+                    None => p.icon(g::SPEAKER, r, 72.0, Color::WHITE.alpha(0.7)),
                 },
                 View::Card(b, why) => {
-                    let mut r = r.inset(24.0, 16.0);
-                    if !why.is_empty() {
-                        p.text(why, r.cut_bottom(26.0), center(12.5, 400, c.dim));
-                    }
+                    let Some((icon, title, detail, open)) = empty.map(|e| (e.0.offset(-a.x, -a.y), e.1.offset(-a.x, -a.y), e.2.offset(-a.x, -a.y), e.3.offset(-a.x, -a.y))) else { return };
                     match b.as_ref().or(self.icon.as_ref()) {
-                        Some(b) => p.image_fit(b, r.center(r.w, r.h.min(256.0)), 1.0),
-                        None => p.icon(g::FILE, r, 64.0, c.dim),
+                        Some(b) => p.image_fit(b, icon, 1.0),
+                        None => p.icon(g::FILE, icon, 64.0, c.dim),
+                    }
+                    p.text(tr("No preview available"), title, center(15.0, 600, c.text));
+                    let known = || self.facts.as_ref().map(|f| if f.folder { f.sort.clone() } else { format!("{}{DOT}{}", f.sort, bytes(f.size)) }).unwrap_or_default();
+                    p.text(&if why.is_empty() { known() } else { why.to_string() }, detail, center(12.0, 400, c.faint));
+                    p.fill(open, 6.0, if self.hover == Some(Spot::Open) { c.accent.mix(c.text, 0.12) } else { c.accent });
+                    p.text(tr("Open"), open, center(13.0, 600, c.on_accent));
+                }
+                View::Text(_) => {
+                    if let Some(s) = sheet.map(|s| s.offset(-a.x, -a.y)) {
+                        p.fill(s, 12.0, self.tones.sheet);
+                        p.stroke(s, 12.0, 1.0, c.line);
                     }
                 }
-                View::Text(_) | View::Guest(..) | View::Media(_) => {}
+                View::Guest(..) | View::Media(_) => {}
             }
         });
     }
@@ -1628,24 +2378,42 @@ fn strip(d: &Deck) -> f32 {
 /// The place of the slide that is shown, in the area for it.
 fn large(d: &Deck, a: Rect) -> Rect {
     let left = strip(d);
-    let r = rect(left, 0.0, (a.w - left).max(1.0), a.h).inset(GAP, GAP);
+    let low = if left > 0.0 { LOW } else { PAD };
+    let r = rect(left + PAD, PAD, (a.w - left - 2.0 * PAD).max(1.0), (a.h - PAD - low).max(1.0));
     let k = (r.w / d.size.0).min(r.h / d.size.1).max(0.01);
     r.center(d.size.0 * k, d.size.1 * k)
 }
-/// The places of the pages below each other, all of the width of the first or less.
-fn pages(pdf: &Pdf, w: f32) -> Vec<Rect> {
-    let room = (w - 2.0 * GAP).max(1.0);
-    let widest = pdf.sizes.iter().map(|s| s.0).fold(1.0, f32::max);
-    let mut y = 0.0;
-    pdf.sizes
-        .iter()
-        .map(|(pw, ph)| {
-            let (w1, h1) = (room * pw / widest, room * ph / widest);
-            let r = rect((w - w1) / 2.0, y, w1, h1);
-            y += h1 + GAP;
-            r
-        })
-        .collect()
+/// The place of a page on the stage where it fits as a whole at the usual size, and how far it can be scrolled if it does
+/// not. `at` is how far it is.
+fn leaf_at(sizes: &[(f32, f32)], i: usize, a: Rect, large: f32, at: (f32, f32)) -> (Rect, (f32, f32)) {
+    let (w, h) = sizes.get(i).copied().unwrap_or((1.0, 1.0));
+    let low = if sizes.len() > 1 { LOW } else { PAD };
+    let (aw, ah) = ((a.w - 2.0 * PAD).max(1.0), (a.h - PAD - low).max(1.0));
+    let k = (aw / w).min(ah / h) * large;
+    let (w, h) = (w * k, h * k);
+    let free = ((w - aw).max(0.0), (h - ah).max(0.0));
+    let put = |room: f32, long: f32, free: f32, at: f32| PAD + if free > 0.0 { -at.clamp(0.0, free) } else { (room - long) / 2.0 };
+    (rect(put(aw, w, free.0, at.0), put(ah, h, free.1, at.1), w, h), free)
+}
+/// A soft shadow, so that a sheet lies on the stage.
+fn under(p: &Painter, q: Rect) {
+    for (i, dark) in [(5.0, 0.03), (3.0, 0.05), (1.0, 0.09)] {
+        p.fill(q.inset(-i, -i).offset(0.0, 1.5), 4.0 + i, Color::BLACK.alpha(dark));
+    }
+}
+/// The size of the letters in a box of text, 1 being the usual one.
+fn zoom_text(h: HWND, by: f32) {
+    unsafe {
+        SendMessageW(h, EM_SETZOOM, Some(WPARAM((by * 100.0).round() as usize)), Some(LPARAM(100)));
+    }
+}
+fn shade(c: Color) -> windows::UI::Color {
+    let part = |v: f32| (v * 255.0).round() as u8;
+    windows::UI::Color { A: 255, R: part(c.r), G: part(c.g), B: part(c.b) }
+}
+/// Where its size and the volume are kept. The settings belong to the bar, which would write over them.
+fn habits() -> std::path::PathBuf {
+    util::data_dir().join("look.json")
 }
 /// Something behind a picture with holes that neither black nor white disappears on.
 fn chequer(p: &mut Painter, to: Rect) {
@@ -1684,12 +2452,7 @@ fn place_of(owner: isize) -> util::Monitor {
 /// The colours and the language of the settings.
 fn look_of(cfg: &Config) -> Palette {
     let sys = util::system_look();
-    i18n::speak(match cfg.general.language {
-        Lang::Auto => sys.tongue,
-        Lang::En => Tongue::English,
-        Lang::Pl => Tongue::Polish,
-        Lang::It => Tongue::Italian,
-    });
+    i18n::set_language(i18n::resolve(&cfg.general.language, sys.language));
     let dark = match cfg.look.theme {
         Theme::Dark => true,
         Theme::Light => false,

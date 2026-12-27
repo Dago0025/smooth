@@ -14,6 +14,7 @@ use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::{quickadd, Rect};
 use smooth_platform::{apps, audio, clipboard, media, net, notify, power, taskbar, tray, util, wallpaper, wins};
 use std::time::{Duration, Instant};
+use windows::Win32::Foundation::RECT;
 
 /// Where an action was started.
 #[derive(Clone, Copy)]
@@ -26,6 +27,12 @@ pub struct At {
 }
 
 impl App {
+    pub fn show_desktop(&mut self) {
+        self.close(false);
+        if !taskbar::toggle_desktop() {
+            self.say(tr("Show desktop"), tr("That did not work"));
+        }
+    }
     pub fn act(&mut self, a: Act, at: At) {
         // A menu is gone once something was chosen from it.
         if at.slot == Slot::Menu {
@@ -87,6 +94,7 @@ impl App {
                 self.set_field(Some(Field::Search));
                 self.st.drafts.insert(Field::Search, TextBox::default());
                 self.edited(Field::Search);
+                self.st.drafts.remove(&Field::FolderApps);
                 (self.st.folder, self.st.arrange) = (i, false);
                 self.dirty |= topic::VIEW;
             }
@@ -130,7 +138,9 @@ impl App {
                     let mut t = TextBox::new(self.st.cfg.bar.start_folders.get(i).map_or("", |f| f.name.as_str()));
                     t.select_all();
                     self.st.drafts.insert(Field::FolderName, t);
-                    self.set_field(Some(Field::FolderName));
+                    // A new one wants a name first, another one more apps.
+                    let new = self.st.cfg.bar.start_folders.get(i).is_some_and(|f| f.name == tr("New folder"));
+                    self.set_field(Some(if new { Field::FolderName } else { Field::FolderApps }));
                     self.st.arrange = true;
                 }
             }
@@ -177,8 +187,14 @@ impl App {
                 self.close(false);
                 wins::activate(h);
             }
+            Act::ShowDesktop => self.show_desktop(),
             Act::CloseWindow(h) => {
                 wins::close(h);
+                self.st.wins.retain(|x| x.hwnd != h);
+                self.st.switch.retain(|x| *x != h);
+                self.switch_all.retain(|x| *x != h);
+                self.st.selected = self.st.selected.min(self.st.switch.len().saturating_sub(1));
+                self.dirty |= topic::ALL;
                 self.after(Tick::Windows, 200);
             }
 
@@ -283,7 +299,7 @@ impl App {
             Act::NotesClear(tab) => {
                 let ids: Vec<u32> = self.st.notes_on(tab).map(|n| n.id).collect();
                 self.st.notes.retain(|n| !ids.contains(&n.id));
-                let _ = self.to.notes.send(notify::Cmd::RemoveAll(ids));
+                self.to.notes(notify::Cmd::RemoveAll(ids));
                 self.st.toast = None;
                 self.dirty |= topic::NOTES;
             }
@@ -337,8 +353,12 @@ impl App {
             Act::Wifi(on) => {
                 self.st.net.wifi = Some(on);
                 let _ = self.to.net.send(net::Cmd::WifiPower(on));
+                if on {
+                    self.after(Tick::Rescan, 0);
+                }
                 self.dirty |= topic::NET;
             }
+            Act::RefreshWifi => self.after(Tick::Rescan, 0),
             Act::Bluetooth(on) => {
                 self.st.net.bluetooth = Some(on);
                 let _ = self.to.net.send(net::Cmd::BluetoothPower(on));
@@ -381,14 +401,13 @@ impl App {
                 self.dirty |= topic::SOUND;
             }
             Act::Mode(m) => {
-                power::set_mode(m);
-                self.st.mode = power::mode();
+                self.st.mode = Some(m);
+                let _ = self.to.power.send(power::Pick::Mode(m));
                 self.dirty |= topic::POWER;
             }
             Act::Plan(id) => {
-                power::set_plan(id);
-                self.st.plans = power::plans();
-                self.st.mode = power::mode();
+                self.st.plans.iter_mut().for_each(|p| p.active = p.id == id);
+                let _ = self.to.power.send(power::Pick::Plan(id));
                 self.dirty |= topic::POWER;
             }
 
@@ -447,11 +466,17 @@ impl App {
                 self.st.autostart = crate::install::autostart();
                 self.dirty |= topic::VIEW;
             }
-            Act::ClaudeSetup => {
-                match crate::install::claude_setup() {
-                    Ok(()) => self.say("Claude Code", tr("Connected. The limits appear after its next answer.")),
-                    Err(e) => self.say(tr("That did not work"), &e),
+            Act::Claude(to) => {
+                let done = if to == Claude::Code { crate::install::claude_setup() } else { crate::install::claude_undo() };
+                match &done {
+                    Ok(()) if to == Claude::Code => self.say("Claude Code", tr("Connected. The limits appear after its next answer.")),
+                    Ok(()) => {}
+                    Err(e) => self.say(tr("That did not work"), e),
                 }
+                if done.is_ok() || to == Claude::Off {
+                    self.set(|c| c.ai.claude = to != Claude::Off);
+                }
+                self.after(Tick::Limits, 0);
                 self.st.claude_ready = crate::install::claude_ready();
                 self.dirty |= topic::VIEW | topic::LIMITS;
             }
@@ -554,7 +579,7 @@ impl App {
     }
     fn dismiss(&mut self, id: u32) {
         if id != 0 {
-            let _ = self.to.notes.send(notify::Cmd::Remove(id));
+            self.to.notes(notify::Cmd::Remove(id));
             self.st.notes.retain(|n| n.id != id);
         }
         if self.st.toast.as_ref().is_some_and(|t| t.note.id == id) {
@@ -565,13 +590,14 @@ impl App {
     fn tray_icon(&mut self, i: usize, at: At, c: tray::Click) {
         // Keyboard users can have their pointer on an entirely different monitor.
         if let (Some(t), Some(screen)) = (self.st.tray.get(i).cloned(), self.screen(at.monitor)) {
-            let x = screen.m.x + (at.x * screen.scale).round() as i32;
-            let y = screen.m.y + (at.y * screen.scale).round() as i32;
+            let point = |x: f32, y: f32| (screen.m.x + (x * screen.scale).round() as i32, screen.m.y + (y * screen.scale).round() as i32);
+            let (x, y) = point(at.x, at.y);
+            let ((left, top), (right, bottom)) = (point(at.from.x, at.from.y), point(at.from.right(), at.from.bottom()));
             // Some programs open their menu with the left button too.
             if c == tray::Click::Right || self.shown.panel.is_none() {
                 self.begin_tray_menu(screen.input, t.hwnd, tray::owner_pid(&t));
             }
-            tray::click(&t, c, x, y);
+            tray::click(&t, c, x, y, RECT { left, top, right, bottom });
         }
     }
     pub fn copy(&self, t: &str) -> bool {
@@ -603,9 +629,10 @@ impl App {
             Field::Search | Field::Filter | Field::Clips => {}
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
-                let Some(e) = quickadd::parse(&text, today) else { return };
                 // On another day's page a day has to be named only to mean a different one.
-                let day = if f == Field::Agenda && e.day == today { self.st.day } else { e.day };
+                let page = if f == Field::Agenda { self.st.day } else { today };
+                let Some(e) = quickadd::parse(&text, today, page) else { return };
+                let day = e.day;
                 match (f, e.minutes) {
                     (Field::Todo, None) => {
                         self.st.todos.push(Todo { text: e.title, done: false, day, key: String::new() });
@@ -701,10 +728,19 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::FolderName => {
-                self.set_field(Some(Field::Search));
-                self.st.arrange = self.st.folder.and_then(|i| self.st.cfg.bar.start_folders.get(i)).is_some_and(|f| f.apps.is_empty());
-                self.dirty |= topic::VIEW;
+            // On to its apps.
+            Field::FolderName => self.set_field(Some(Field::FolderApps)),
+            Field::FolderApps => {
+                let first = self.st.folder.filter(|_| !text.is_empty()).and_then(|i| Some((i, crate::views::start::others(&self.st, self.st.cfg.bar.start_folders.get(i)?).first()?.id.clone())));
+                match first {
+                    Some((i, id)) => {
+                        clear(self);
+                        self.act(Act::FolderPut(i, id), self.keyboard());
+                    }
+                    // Nothing more to add.
+                    None if text.is_empty() => self.act(Act::FolderArrange(self.st.folder.unwrap_or(0), false), self.keyboard()),
+                    None => {}
+                }
             }
             Field::Name | Field::Font | Field::Github => self.set_field(None),
         }

@@ -91,6 +91,9 @@ fn plan_limits() {
     feed(&[r#"{"rate_limits":{"five_hour":{"used_percentage":58.2,"resets_at":1782300000},"seven_day":{"used_percentage":34,"resets_at":1782900000}},"model":{"display_name":"x"}}"#], |t| {
         usage::claude(t, 1_782_290_000).into_iter().for_each(look)
     });
+    feed(&[r#"{"version":2,"samples":[{"t":1782280000000,"org":"x","u":{"fh":9,"sd":28}},{"t":1782289000000,"org":"x","u":{"fh":12,"sd":28}}]}"#], |t| {
+        usage::claude_app(t, 1_782_290_000).into_iter().for_each(look)
+    });
     feed(
         &[
             r#"{"displayName":"Work","driver":"cursor","instanceId":"cursor_work","enabled":true,"usageLimits":{"checkedAt":"2026-12-24T21:05:33.309Z","windows":[{"label":"Overall","usedPercent":66.6,"resetsAt":"2027-01-16T12:10:54.000Z","windowDurationMins":44640}],"resetCredits":{"availableCount":1}}}"#,
@@ -112,9 +115,9 @@ fn plan_limits() {
 fn typed_text() {
     let today = Date::new(2026, 12, 24);
     feed(&["Dentist at 3 pm tomorrow", "Dentysta jutro o 15:30", "Obiad w czwartek 12.00", "1h 30m"], |t| {
-        let _ = (quickadd::parse(t, today), quickadd::duration(t));
+        let _ = (quickadd::parse(t, today, today), quickadd::duration(t));
     });
-    feed(&["2*(3+4)^2/sqrt(2)", "15% of 80", "-2^-3^2"], |t| drop(calc::eval(t).map(calc::show)));
+    feed(&["2*(3+4)^2/sqrt(2)", "15% of 80", "-2^-3^2", "1,234.5+1,00,000"], |t| drop((calc::eval(t, false).map(calc::show), calc::eval(t, true))));
     feed(&["Your code is 482 913", "Kod: 4829-13, ważny 5 minut", "G-482913 is your verification code"], |t| drop(codes::find(t)));
     feed(&["yt lo fi", "github.com/x?a=b", "wiki Łódź"], |t| {
         let _ = (search::score(t, "Visual Studio Code"), search::score("code", t), search::shortcut(t), search::as_url(t), search::encode(t));
@@ -168,4 +171,32 @@ fn google_calendar() {
             drop((google::events(&v, &of, &|x| x), google::calendars(&v, "a"), google::token(t), google::error(t), google::client(t), google::answer(t, "abc"), ics::meeting(t)));
         },
     );
+}
+
+#[test]
+fn textures() {
+    // A head for each kind of data, with numbers changed at random and too little or too much behind it.
+    let mut d = Dice(0x51_7CC1_B727_220A);
+    let kinds: Vec<(u32, [u8; 4], u32)> = [*b"DXT1", *b"DXT5", *b"ATI2", *b"BC4S", *b"DX10", [113, 0, 0, 0], [116, 0, 0, 0]]
+        .map(|c| (4, c, 0))
+        .into_iter()
+        .chain([(0x41, [0; 4], 32), (0x40, [0; 4], 24), (0x2_0000, [0; 4], 8)])
+        .collect();
+    for (flags, code, bits) in kinds {
+        for _ in 0..3000 {
+            let mut b: Vec<u8> = (0..148 + d.roll(700)).map(|_| d.roll(256) as u8).collect();
+            let mut put = |i: usize, v: u32| b[i..i + 4].copy_from_slice(&v.to_le_bytes());
+            for (i, v) in
+                [(0, u32::from_le_bytes(*b"DDS ")), (4, 124), (12, d.roll(40) as u32), (16, d.roll(40) as u32), (28, d.roll(20) as u32), (80, flags), (84, u32::from_le_bytes(code)), (88, bits)]
+            {
+                put(i, v);
+            }
+            if code == *b"DX10" {
+                put(128, d.roll(120) as u32);
+            }
+            if let Some(t) = dds::read(&b, 1 + d.roll(32) as u32) {
+                assert_eq!(t.bgra.len(), (t.w * t.h * 4) as usize);
+            }
+        }
+    }
 }
