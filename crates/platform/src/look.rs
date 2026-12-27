@@ -19,7 +19,7 @@ use windows::Win32::System::Pipes::*;
 use windows::Win32::System::SystemServices::SFGAO_FOLDER;
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::System::Variant::VARIANT;
-use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
+use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, IUIAutomationElement};
 use windows::Win32::UI::Input::KeyboardAndMouse::{MapVirtualKeyW, MAPVK_VK_TO_VSC, VK_DOWN, VK_LEFT, VK_RIGHT, VK_UP};
 use windows::Win32::UI::Shell::PropertiesSystem::{IInitializeWithFile, IInitializeWithStream};
 use windows::Win32::UI::Shell::*;
@@ -147,8 +147,8 @@ pub fn is_arke(owner: isize) -> bool {
 /// Have Arke choose the file `by` places further. It goes by its own order and says itself what is chosen then, as if the
 /// arrow key had been pressed there: down where files are below each other, right where they are side by side. There, left
 /// and right would fold folders, or leave for another one.
-pub fn step_arke(owner: isize, by: i32) {
-    let vk = match (side_by_side(owner), by < 0) {
+pub fn step_arke(owner: isize, path: &str, by: i32) {
+    let vk = match (side_by_side(owner, path), by < 0) {
         (true, true) => VK_LEFT,
         (true, false) => VK_RIGHT,
         (false, true) => VK_UP,
@@ -162,25 +162,31 @@ pub fn step_arke(owner: isize, by: i32) {
         }
     }
 }
-/// Whether the files of a window lie next to each other, going by what it tells screen readers about the one with the
-/// keyboard and the one after it. What it was the last time counts while the keyboard is elsewhere.
-fn side_by_side(owner: isize) -> bool {
+/// Whether the files of a window lie next to each other, going by what it tells screen readers about this one, which has
+/// the keyboard, and those before and after it. What it was the last time counts while the keyboard is elsewhere.
+fn side_by_side(owner: isize, path: &str) -> bool {
     static LAST: AtomicBool = AtomicBool::new(false);
+    let stem = std::path::Path::new(path).file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let ask = || unsafe {
         let a: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
         let walk = a.ControlViewWalker().ok()?;
-        // It begins to tell only when it is asked.
-        for _ in 0..5 {
+        // It begins to tell only when it is asked, and until then something else seems to have the keyboard.
+        for _ in 0..8 {
             let there = || {
-                let e = a.GetFocusedElement().ok()?;
-                let next = walk.GetNextSiblingElement(&e).or_else(|_| walk.GetPreviousSiblingElement(&e)).ok()?;
-                let (r, n) = (e.CurrentBoundingRectangle().ok()?, next.CurrentBoundingRectangle().ok()?);
-                (r.bottom > r.top && n.bottom > n.top).then(|| (r.top - n.top).abs() * 2 < r.bottom - r.top)
+                let e = a.GetFocusedElement().ok().filter(|e| e.CurrentName().is_ok_and(|n| n.to_string().contains(&stem)))?;
+                let r = e.CurrentBoundingRectangle().ok()?;
+                let beside = |n: Result<IUIAutomationElement>| {
+                    let n = n.ok()?.CurrentBoundingRectangle().ok()?;
+                    (n.bottom > n.top).then(|| (r.top - n.top).abs() * 2 < r.bottom - r.top)
+                };
+                // At the end of a row only the one before is.
+                let all = [beside(walk.GetNextSiblingElement(&e)), beside(walk.GetPreviousSiblingElement(&e))];
+                all.iter().flatten().copied().reduce(|a, b| a || b)
             };
             if let Some(b) = there() {
                 return Some(b);
             }
-            std::thread::sleep(std::time::Duration::from_millis(50));
+            std::thread::sleep(std::time::Duration::from_millis(40));
         }
         None
     };

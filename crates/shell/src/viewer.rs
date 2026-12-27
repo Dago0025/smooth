@@ -805,10 +805,15 @@ impl Viewer {
     fn follow(&self) {
         let (owner, wire, told) = (self.owner.clone(), self.wire.clone(), self.told.clone());
         look::thread("follow", move || {
-            let mut front = look::front();
+            let (mut front, mut nobody) = (look::front(), 0);
             loop {
                 std::thread::sleep(Duration::from_millis(100));
                 let (o, f) = (owner.load(Relaxed), look::front());
+                // Nobody has the keyboard: it went down with the preview of another program that had taken it.
+                nobody = if f == 0 { nobody + 1 } else { 0 };
+                if nobody == 2 && (front == o || front == wire.window) && !wire.send(News::Front(0)) {
+                    return;
+                }
                 if f != front && f != 0 {
                     front = f;
                     if !wire.send(News::Front(f)) {
@@ -928,6 +933,10 @@ impl Viewer {
                 self.place = p;
                 self.tell_keys();
                 self.paint_foot();
+            }
+            News::Front(0) => {
+                util::earn_foreground();
+                let _ = unsafe { SetForegroundWindow(hwnd(if self.mine { self.window } else { self.owner.load(Relaxed) })) };
             }
             News::Front(f) => {
                 self.layer(f);
@@ -1813,7 +1822,7 @@ impl Viewer {
         look::thread("step", move || {
             if known && look::is_arke(owner) {
                 // It answers by itself, with what is selected then.
-                look::step_arke(owner, by);
+                look::step_arke(owner, &path, by);
                 wire.send(News::Stepped(Some(path)));
                 return;
             }
