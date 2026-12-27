@@ -10,10 +10,10 @@ use crate::deck;
 use crate::ui::g;
 use smooth_compose::{Align, Bitmap, Gfx, Layer, Painter, TextStyle};
 use smooth_core::color::{readable, rgb, Color, Palette};
-use smooth_core::config::{Config, FileManager, Lang, Theme};
+use smooth_core::config::{Config, FileManager, Theme};
 use smooth_core::date::Date;
 use smooth_core::dds;
-use smooth_core::i18n::{self, long_date, plural, tr, Tongue};
+use smooth_core::i18n::{self, long_date, plural, tr};
 use smooth_core::look::{self as rules, card, clock, decode, extension, file_name, is_text, kind, same, svg_size, unchord, Ask, Habits, Kind, Zoom};
 use smooth_core::markdown;
 use smooth_core::slides::{self, Deck};
@@ -432,7 +432,7 @@ fn texture(path: &str) -> Option<Got> {
         more.push(tr("cube map").into());
     }
     if t.layers > 1 {
-        more.push(plural(t.layers as u64, "layer", "layers", ["warstwa", "warstwy", "warstw"]));
+        more.push(plural(t.layers as u64, "layer", "layers"));
     }
     if t.mips > 1 {
         more.push(format!("{} mipmap", t.mips));
@@ -881,17 +881,17 @@ impl Viewer {
                 };
             }
             Got::Pages(pdf) => {
-                self.more = plural(pdf.pages as u64, "page", "pages", ["strona", "strony", "stron"]);
+                self.more = plural(pdf.pages as u64, "page", "pages");
                 let sizes = pdf.sizes.clone();
                 self.view = View::Pages { from: Source::Pdf(Arc::new(pdf)), sizes, ready: HashMap::new(), asked: HashSet::new(), wide: 0, page: 0, at: (0.0, 0.0) };
             }
             Got::Comic(c, first) => {
-                self.more = plural(c.len() as u64, "page", "pages", ["strona", "strony", "stron"]);
+                self.more = plural(c.len() as u64, "page", "pages");
                 let sizes = vec![(first.w as f32, first.h as f32); c.len()];
                 self.view = View::Pages { from: Source::Comic(Arc::new(c)), sizes, ready: HashMap::from([(0, bitmap(first))]), asked: HashSet::new(), wide: 0, page: 0, at: (0.0, 0.0) };
             }
             Got::List(items, all) => {
-                self.more = plural(all as u64, "item", "items", ["element", "elementy", "elementów"]);
+                self.more = plural(all as u64, "item", "items");
                 let folder = self.facts.as_ref().is_some_and(|f| f.folder);
                 self.view = View::List { items, all, at: 0.0, folder, chosen: None };
             }
@@ -909,7 +909,7 @@ impl Viewer {
                 self.view = self.text_box(&t, true, true).map_or(View::Card(None, ""), View::Text);
             }
             Got::Table(t, cut) => {
-                self.more = plural(t.rows.len() as u64, "row", "rows", ["wiersz", "wiersze", "wierszy"]) + ", " + &plural(t.head.len() as u64, "column", "columns", ["kolumna", "kolumny", "kolumn"]);
+                self.more = plural(t.rows.len() as u64, "row", "rows") + ", " + &plural(t.head.len() as u64, "column", "columns");
                 if cut {
                     self.more += &format!(" ({})", tr("only the beginning"));
                 }
@@ -917,7 +917,7 @@ impl Viewer {
                 self.view = View::Table { t, wide, at: (0.0, 0.0), by: None };
             }
             Got::Deck(deck, file) => {
-                self.more = plural(deck.all as u64, "slide", "slides", ["slajd", "slajdy", "slajdów"]);
+                self.more = plural(deck.all as u64, "slide", "slides");
                 let show = Show { deck: Arc::new(deck), file: Arc::new(file), at: 0, strip: 0.0, small: HashMap::new(), large: HashMap::new(), wide: 0, asked: HashSet::new() };
                 self.view = View::Deck(Box::new(show));
             }
@@ -2441,12 +2441,7 @@ fn place_of(owner: isize) -> util::Monitor {
 /// The colours and the language of the settings.
 fn look_of(cfg: &Config) -> Palette {
     let sys = util::system_look();
-    i18n::speak(match cfg.general.language {
-        Lang::Auto => sys.tongue,
-        Lang::En => Tongue::English,
-        Lang::Pl => Tongue::Polish,
-        Lang::It => Tongue::Italian,
-    });
+    i18n::set_language(i18n::resolve(&cfg.general.language, sys.language));
     let dark = match cfg.look.theme {
         Theme::Dark => true,
         Theme::Light => false,
