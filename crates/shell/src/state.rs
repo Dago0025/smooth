@@ -118,6 +118,8 @@ pub enum Field {
     GoogleClient,
     /// The name of the open folder in Start.
     FolderName,
+    /// The search for apps to add to it.
+    FolderApps,
     /// A file or address with limits.
     Limits,
     Name,
@@ -491,6 +493,8 @@ pub struct State {
     /// The open folder in Start, and whether it is being arranged.
     pub folder: Option<usize>,
     pub arrange: bool,
+    /// An app is being dragged through Start, and this is below it.
+    pub over: Option<crate::ui::Into>,
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
     pub sort: Sort,
@@ -579,6 +583,7 @@ impl State {
             field: None,
             results: vec![],
             folder: None,
+            over: None,
             arrange: false,
             clips: vec![],
             sort: Sort::All,

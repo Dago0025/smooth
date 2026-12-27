@@ -4,7 +4,7 @@ use crate::app::{App, Tick};
 use crate::overlay::{Cargo, Panel, Side, Slot};
 use crate::state::*;
 use crate::surface::{Place, Poke};
-use crate::ui::Role;
+use crate::ui::{Into, Role};
 use crate::uia::Ask;
 use crate::views::topic;
 use crate::win::{self, Button, Ev};
@@ -39,6 +39,8 @@ pub enum Grab {
     /// An app being moved along the bar.
     App(String, isize),
     Island(Island),
+    /// An app of Start on its way to a folder.
+    Tile(String, isize),
     /// A window hanging on the pointer by its picture.
     Window,
 }
@@ -126,6 +128,17 @@ impl App {
                     return;
                 }
                 match (slot, drag.clone()) {
+                    (_, Some(id)) if self.panel() == Some(&What::Start) => {
+                        if far > APP_DRAG {
+                            let (slot, place) = (*slot, *place);
+                            self.hide_tip();
+                            self.squeeze(n, slot, false);
+                            self.feel(n, slot, place, None);
+                            self.point(n, None);
+                            self.grab = Grab::Tile(id, h);
+                            self.carry(n, x, y);
+                        }
+                    }
                     (Slot::Bar(Island::Apps), Some(key)) if far > APP_DRAG => {
                         let place = *place;
                         self.hide_tip();
@@ -171,7 +184,68 @@ impl App {
                 let i = *i;
                 self.drag_island(n, i, x);
             }
+            Grab::Tile(..) => self.carry(n, x, y),
             Grab::Window => {}
+        }
+    }
+
+    /// An app of Start hangs on the pointer, and what it would go into is marked.
+    fn carry(&mut self, n: usize, x: f32, y: f32) {
+        const SIZE: (f32, f32) = (48.0, 48.0);
+        let Grab::Tile(id, _) = &self.grab else { return };
+        let key = self.st.cfg.bar.icons.get(id).unwrap_or(id).clone();
+        let icon = self.st.icon(&key).or_else(|| {
+            // It has not been loaded yet, or there is none.
+            let (c, name) = (self.st.pal, self.st.app_name(id));
+            let px = self.gfx.offscreen(96, 96, 2.0, |p| crate::ui::letter(p, &c, &name, p.area())).ok()?;
+            Some(smooth_compose::Bitmap::new(96, 96, px))
+        });
+        if let Some(b) = icon {
+            for s in &mut self.screens {
+                let _ = s.hold(self.motion, &b, SIZE, self.last, 0.0);
+            }
+        }
+        let over = self.screens[n].hit(&self.st, x, y).and_then(|(s, p)| self.screens[n].spot(s, p?)?.0.into);
+        if over != self.st.over {
+            self.st.over = over;
+            self.dirty |= topic::VIEW;
+        }
+        self.later(Tick::Haul, 40);
+    }
+    /// Near the upper or lower end of the list it moves on by itself, also while the pointer rests.
+    pub fn carry_on(&mut self) {
+        const NEAR: f32 = 44.0;
+        let Grab::Tile(_, h) = self.grab else { return };
+        let Some(n) = self.index(h) else { return };
+        let (x, y) = self.screens[n].point(self.last.0 - self.screens[n].m.x, self.last.1 - self.screens[n].m.y);
+        let Some((slot, _)) = self.screens[n].hit(&self.st, x, y) else { return };
+        let list = self.screens[n].surface(slot).and_then(|s| s.page.out.body.as_ref().map(|b| b.0.offset(s.rect.x, s.rect.y)));
+        let Some(list) = list else { return };
+        let by = match () {
+            _ if y < list.y + NEAR => -14.0,
+            _ if y > list.bottom() - NEAR => 14.0,
+            _ => return,
+        };
+        let moved = self.screens[n].with(&self.st, self.motion, slot, |cx, s| {
+            let what = s.what.clone();
+            s.page.scroll(cx, &what, by)
+        });
+        if matches!(moved, Some(Ok(true))) {
+            self.carry(n, x, y);
+        }
+    }
+    /// It is let go: into what is below it, or back to where it was.
+    fn drop_tile(&mut self, id: String, into: Option<Into>) {
+        self.st.over = None;
+        self.dirty |= topic::VIEW;
+        self.cancel(Tick::Haul);
+        for s in &mut self.screens {
+            s.let_go(self.motion, true);
+        }
+        match into {
+            Some(Into::Folder(i)) if self.st.cfg.bar.start_folders.get(i).is_some_and(|f| !f.apps.contains(&id)) => self.act(Act::FolderPut(i, id), self.keyboard()),
+            Some(Into::New) => self.act(Act::FolderNew(Some(id)), self.keyboard()),
+            _ => {}
         }
     }
 
@@ -470,6 +544,7 @@ impl App {
                 self.shown.held = None;
                 self.dirty |= topic::VIEW;
             }
+            Grab::Tile(id, _) => self.drop_tile(id, self.st.over),
             Grab::Window => self.drop_window(),
             _ => {}
         }
@@ -498,6 +573,7 @@ impl App {
                 self.shown.held = None;
                 self.dirty |= topic::VIEW;
             }
+            Grab::Tile(id, _) => self.drop_tile(id, None),
             Grab::Window => {
                 self.shown.cargo = None;
                 self.dirty |= topic::VIEW;
@@ -725,6 +801,7 @@ impl App {
             Field::Town => self.later(Tick::Towns, 350),
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),
+            Field::FolderApps => self.dirty |= topic::VIEW,
             _ => {}
         }
     }
@@ -737,13 +814,17 @@ impl App {
         if self.shown.panel.is_none() && self.shown.menu.is_none() {
             return;
         }
+        if k == VK_ESCAPE && matches!(self.grab, Grab::Tile(..)) {
+            win::capture(None);
+            return self.let_go();
+        }
         let menu = self.shown.menu.is_some();
         let searching = self.panel() == Some(&What::Start) && !self.st.draft(Field::Search).trim().is_empty();
         match k {
             VK_ESCAPE if menu => return self.close_menu(),
             VK_ESCAPE => {
                 match self.st.field {
-                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips) => {
+                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::FolderApps) => {
                         self.st.drafts.insert(f, TextBox::default());
                         self.dirty |= topic::EDIT;
                         self.edited(f);

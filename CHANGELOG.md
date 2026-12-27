@@ -19,6 +19,11 @@ those who use Smooth: what they will notice, in plain words.
   the volume, which is remembered.
 - These keys work while the keyboard is still in the list of files. Up and down always go to another file.
 - A button opens the file with a program of your choice (Ctrl+Shift+Enter).
+- Comics (CBZ, CBR, CB7, CBT) are read page by page in the preview, like a PDF.
+- Apps can be dragged into the folders of Start: those that are pinned, those in the list of all apps, and from one folder into another. Dropped on
+  *New folder*, they get one of their own.
+- While a folder is being arranged there is a search for the apps to add. Enter adds the first one it finds.
+- The card of the disks shows network drives too, as long as they can be reached. They are asked only while the card is open.
 
 ## 0.5.3
 

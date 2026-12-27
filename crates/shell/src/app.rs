@@ -128,7 +128,7 @@ pub struct Services {
     pub net: Sender<net::Cmd>,
     pub notes: Sender<notify::Cmd>,
     pub light: Sender<power::Cmd>,
-    pub stats: Sender<Option<bool>>,
+    pub stats: Sender<jobs::More>,
     pub clips: Sender<()>,
     pub loader: Loader,
 }
@@ -545,9 +545,10 @@ impl App {
             }
             Tick::Stats => {
                 let top = match self.shown.panel.as_ref().map(|p| &p.what) {
-                    Some(What::Widget(Island::Memory)) => Some(true),
-                    Some(What::Widget(Island::Cpu)) => Some(false),
-                    _ => None,
+                    Some(What::Widget(Island::Memory)) => jobs::More::Memory,
+                    Some(What::Widget(Island::Cpu)) => jobs::More::Processor,
+                    Some(What::Widget(Island::Disk)) => jobs::More::Shares,
+                    _ => jobs::More::None,
                 };
                 let _ = self.to.stats.send(top);
             }
@@ -580,7 +581,10 @@ impl App {
                     }
                 }
             }
-            Tick::Haul => self.haul(),
+            Tick::Haul => {
+                self.haul();
+                self.carry_on();
+            }
             Tick::Look => {
                 self.look_around();
                 self.after(Tick::Look, 2000);
@@ -1684,6 +1688,7 @@ impl App {
                 self.st.drafts.insert(Field::Search, TextBox::default());
                 (self.st.results, self.st.selected) = (vec![], 0);
                 (self.st.folder, self.st.arrange) = (None, false);
+                self.st.drafts.remove(&Field::FolderApps);
                 self.set_field(Some(Field::Search));
                 self.refresh_apps();
                 if self.st.cfg.search.recent {

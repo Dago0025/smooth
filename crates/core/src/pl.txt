@@ -592,3 +592,4 @@ Play / pause = Odtwórz / wstrzymaj
 5 s back / on = Wstecz / naprzód o 5 s
 Full screen = Pełny ekran
 No preview available = Podgląd niedostępny
+Search apps = Szukaj aplikacji

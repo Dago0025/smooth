@@ -195,9 +195,19 @@ fn keep_picture(p: &Pixels, png: Option<&[u8]>, from: &str) -> Option<Copied> {
     })
 }
 
-/// Measures the computer when asked: `Some(true)` also lists what takes the most memory, `Some(false)` processor.
-pub fn stats(link: &Link) -> Sender<Option<bool>> {
-    let (tx, rx) = channel::<Option<bool>>();
+/// What is measured besides what the bar shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum More {
+    None,
+    /// The programs that take the most memory, or the most of the processor.
+    Memory,
+    Processor,
+    /// Drives on other computers.
+    Shares,
+}
+/// Measures the computer when asked.
+pub fn stats(link: &Link) -> Sender<More> {
+    let (tx, rx) = channel::<More>();
     let link = link.clone();
     thread("stats", move || {
         let mut s = os::stats::Sampler::default();
@@ -205,8 +215,13 @@ pub fn stats(link: &Link) -> Sender<Option<bool>> {
             while let Ok(t) = rx.try_recv() {
                 top = t;
             }
-            let now = s.sample();
-            link.send(Msg::Stats(now, top.map(|m| s.top(6, m))));
+            let now = s.sample(top == More::Shares);
+            let list = match top {
+                More::Memory => Some(s.top(6, true)),
+                More::Processor => Some(s.top(6, false)),
+                _ => None,
+            };
+            link.send(Msg::Stats(now, list));
         }
     });
     tx

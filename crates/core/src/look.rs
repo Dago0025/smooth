@@ -12,6 +12,8 @@ pub enum Kind {
     Sound,
     /// What is packed inside.
     Archive,
+    /// Pages that are pictures, packed.
+    Comic,
     /// A presentation.
     Slides,
     /// Columns written as text.
@@ -146,12 +148,19 @@ pub fn kind(path: &str, folder: bool, head: &[u8]) -> Kind {
         _ if has(VIDEOS) => Kind::Video,
         _ if has(SOUNDS) => Kind::Sound,
         _ if has(ARCHIVES) => Kind::Archive,
+        _ if has(&["cbz", "cbr", "cb7", "cbt"]) => Kind::Comic,
         _ if has(&["pptx", "pptm", "ppsx", "ppsm", "potx"]) => Kind::Slides,
         _ if has(&["csv", "tsv", "tab"]) => Kind::Table,
         _ if has(&["md", "markdown", "mdown", "mkd"]) => Kind::Markdown,
         _ if has(TEXTS) => Kind::Text,
         _ => Kind::Other,
     }
+}
+
+/// Whether a file in the archive of a comic is one of its pages. The Mac leaves shadows of all files.
+pub fn is_page(name: &str) -> bool {
+    let name = name.replace('\\', "/");
+    !name.starts_with("__MACOSX/") && !file_name(&name).starts_with('.') && ["jpg", "jpeg", "jpe", "png", "webp", "gif", "bmp", "avif", "jxl", "tif", "tiff"].contains(&extension(&name).as_str())
 }
 
 /// Whether the beginning of a file reads like text.
@@ -438,6 +447,12 @@ mod tests {
             [k(r"C:\x.y\Dockerfile", b""), k(r"C:\.htaccess", b""), k(r"C:\a.docx", b"PK"), k(r"C:\a.ts", b"import x"), k(r"C:\a.ts", &[0x47, 0x40, 0, 0x10])],
             [Kind::Text, Kind::Text, Kind::Other, Kind::Text, Kind::Video]
         );
+    }
+    #[test]
+    fn pages_of_a_comic() {
+        assert_eq!([kind(r"C:\Dylan Dog 1.CBR", false, b"Rar!"), kind(r"C:\a.cbz", false, b"PK")], [Kind::Comic; 2]);
+        assert!(is_page("Vol 1/pag 001.JPG") && is_page(r"a\b.webp"));
+        assert!(!is_page("Vol 1/") && !is_page("ComicInfo.xml") && !is_page("__MACOSX/Vol 1/._001.jpg") && !is_page("a/.jpg") && !is_page(""));
     }
     #[test]
     fn text_or_not() {

@@ -87,6 +87,7 @@ impl App {
                 self.set_field(Some(Field::Search));
                 self.st.drafts.insert(Field::Search, TextBox::default());
                 self.edited(Field::Search);
+                self.st.drafts.remove(&Field::FolderApps);
                 (self.st.folder, self.st.arrange) = (i, false);
                 self.dirty |= topic::VIEW;
             }
@@ -130,7 +131,9 @@ impl App {
                     let mut t = TextBox::new(self.st.cfg.bar.start_folders.get(i).map_or("", |f| f.name.as_str()));
                     t.select_all();
                     self.st.drafts.insert(Field::FolderName, t);
-                    self.set_field(Some(Field::FolderName));
+                    // A new one wants a name first, another one more apps.
+                    let new = self.st.cfg.bar.start_folders.get(i).is_some_and(|f| f.name == tr("New folder"));
+                    self.set_field(Some(if new { Field::FolderName } else { Field::FolderApps }));
                     self.st.arrange = true;
                 }
             }
@@ -701,10 +704,19 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
-            Field::FolderName => {
-                self.set_field(Some(Field::Search));
-                self.st.arrange = self.st.folder.and_then(|i| self.st.cfg.bar.start_folders.get(i)).is_some_and(|f| f.apps.is_empty());
-                self.dirty |= topic::VIEW;
+            // On to its apps.
+            Field::FolderName => self.set_field(Some(Field::FolderApps)),
+            Field::FolderApps => {
+                let first = self.st.folder.filter(|_| !text.is_empty()).and_then(|i| Some((i, crate::views::start::others(&self.st, self.st.cfg.bar.start_folders.get(i)?).first()?.id.clone())));
+                match first {
+                    Some((i, id)) => {
+                        clear(self);
+                        self.act(Act::FolderPut(i, id), self.keyboard());
+                    }
+                    // Nothing more to add.
+                    None if text.is_empty() => self.act(Act::FolderArrange(self.st.folder.unwrap_or(0), false), self.keyboard()),
+                    None => {}
+                }
             }
             Field::Name | Field::Font | Field::Github => self.set_field(None),
         }

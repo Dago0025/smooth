@@ -103,6 +103,14 @@ pub enum Role {
     Field,
 }
 
+/// Where an app of Start can be dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Into {
+    Folder(usize),
+    /// Makes one for it.
+    New,
+}
+
 #[derive(Clone)]
 pub struct Spot {
     pub r: Rect,
@@ -120,8 +128,10 @@ pub struct Spot {
     pub value: f32,
     /// Shown in a bubble while hovering.
     pub tip: Option<String>,
-    /// Can be dragged along the bar.
+    /// Can be dragged along the bar, or into a folder of Start.
     pub drag: Option<String>,
+    /// Takes an app that is dropped on it.
+    pub into: Option<Into>,
     /// Something of the stash that can be dragged into other programs.
     pub take: Option<u64>,
     /// The sprite that gives way when this is pressed.
@@ -239,6 +249,7 @@ impl<'a, 'p> Ui<'a, 'p> {
             value: 0.0,
             tip: None,
             drag: None,
+            into: None,
             take: None,
             pic: None,
         });

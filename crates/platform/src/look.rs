@@ -233,7 +233,7 @@ fn sort(v: &mut [Item]) {
     v.sort_by_cached_key(|i| (!i.folder, Name(HSTRING::from(&i.name))));
 }
 #[derive(PartialEq, Eq)]
-struct Name(HSTRING);
+pub(crate) struct Name(pub HSTRING);
 impl Ord for Name {
     fn cmp(&self, o: &Self) -> std::cmp::Ordering {
         unsafe { StrCmpLogicalW(&self.0, &o.0) }.cmp(&0)

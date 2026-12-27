@@ -20,6 +20,7 @@ use smooth_core::slides::{self, Deck};
 use smooth_core::table::{self, Table};
 use smooth_core::zip::Zip;
 use smooth_core::{rect, Rect};
+use smooth_platform::comics::Comic;
 use smooth_platform::image::Pixels;
 use smooth_platform::look::{self, Facts, Guest, Item, Pdf, Place};
 use smooth_platform::util::{self, hwnd, id};
@@ -329,6 +330,8 @@ enum Got {
     Picture(Pixels, (u32, u32), String),
     Drawing(Vec<u8>, (f32, f32)),
     Pages(Pdf),
+    /// With its first page.
+    Comic(Comic, Pixels),
     List(Vec<Item>, usize),
     Media(MediaSource, bool, Option<Pixels>),
     /// The text, and whether there is more.
@@ -386,6 +389,14 @@ fn read(path: &str, f: &Facts, tones: &Tones) -> Option<Got> {
         }
         Kind::Pdf => Pdf::open(path).ok().map(Got::Pages).or_else(guest),
         k @ (Kind::Video | Kind::Sound) => Some(Got::Media(look::media(path).ok()?, k == Kind::Video, apps::preview(path, 512))),
+        Kind::Comic => {
+            let book = || {
+                let c = Comic::open(path).ok()?;
+                let first = c.page(0)?;
+                Some(Got::Comic(c, first))
+            };
+            book().or_else(|| list(look::archive(path, ROWS).ok().filter(|a| a.1 > 0)))
+        }
         Kind::Archive => list(look::archive(path, ROWS).ok().filter(|a| a.1 > 0)),
         Kind::Slides => {
             let b = (f.size <= DECK as u64).then(|| look::head(path, DECK).ok()).flatten();
@@ -429,6 +440,13 @@ fn texture(path: &str) -> Option<Got> {
     Some(Got::Picture(Pixels { w: t.w, h: t.h, bgra: t.bgra }, t.full, more.join(DOT)))
 }
 
+/// Where the pages come from.
+#[derive(Clone)]
+enum Source {
+    Pdf(Arc<Pdf>),
+    Comic(Arc<Comic>),
+}
+
 /// What the window has inside.
 enum View {
     Wait,
@@ -442,7 +460,9 @@ enum View {
         clear: bool,
     },
     Pages {
-        pdf: Arc<Pdf>,
+        from: Source,
+        /// Their sizes, of which only the shape matters. In a comic they are like the first one until they are seen.
+        sizes: Vec<(f32, f32)>,
         ready: HashMap<usize, Rc<Bitmap>>,
         asked: HashSet<usize>,
         wide: u32,
@@ -762,11 +782,22 @@ impl Viewer {
         match n {
             News::Got(t, a) if t == self.turn => self.got(*a),
             News::Page(t, i, p) if t == self.turn => {
-                if let (View::Pages { ready, asked, .. }, Some(p)) = (&mut self.view, p) {
-                    asked.remove(&i);
-                    ready.insert(i, bitmap(p));
-                    self.paint_body();
+                let View::Pages { ready, asked, sizes, from, page, .. } = &mut self.view else { return };
+                match p {
+                    Some(p) => {
+                        asked.remove(&i);
+                        if let (Source::Comic(_), Some(s)) = (&*from, sizes.get_mut(i)) {
+                            *s = (p.w as f32, p.h as f32);
+                        }
+                        ready.insert(i, bitmap(p));
+                    }
+                    // It was not worth the while any more, but may be later.
+                    None if i.abs_diff(*page) > 1 => {
+                        asked.remove(&i);
+                    }
+                    None => {}
                 }
+                self.paint_body();
             }
             News::Slide(t, i, p) if t == self.turn => self.slide(i, p),
             News::Opened(t) if t == self.turn => {
@@ -851,7 +882,13 @@ impl Viewer {
             }
             Got::Pages(pdf) => {
                 self.more = plural(pdf.pages as u64, "page", "pages", ["strona", "strony", "stron"]);
-                self.view = View::Pages { pdf: Arc::new(pdf), ready: HashMap::new(), asked: HashSet::new(), wide: 0, page: 0, at: (0.0, 0.0) };
+                let sizes = pdf.sizes.clone();
+                self.view = View::Pages { from: Source::Pdf(Arc::new(pdf)), sizes, ready: HashMap::new(), asked: HashSet::new(), wide: 0, page: 0, at: (0.0, 0.0) };
+            }
+            Got::Comic(c, first) => {
+                self.more = plural(c.len() as u64, "page", "pages", ["strona", "strony", "stron"]);
+                let sizes = vec![(first.w as f32, first.h as f32); c.len()];
+                self.view = View::Pages { from: Source::Comic(Arc::new(c)), sizes, ready: HashMap::from([(0, bitmap(first))]), asked: HashSet::new(), wide: 0, page: 0, at: (0.0, 0.0) };
             }
             Got::List(items, all) => {
                 self.more = plural(all as u64, "item", "items", ["element", "elementy", "elementów"]);
@@ -900,7 +937,8 @@ impl Viewer {
             }
             Got::Card(p, why) => self.view = View::Card(p.map(bitmap), why),
         }
-        if !matches!(self.view, View::Media(_)) {
+        // Only a film is worth the whole screen.
+        if !matches!(&self.view, View::Media(m) if m.film.is_some()) {
             self.fill_screen(false);
         }
         self.paint();
@@ -945,7 +983,7 @@ impl Viewer {
         let aside = self.place.is_some_and(|p| p.aside);
         let turn = if aside { rules::PAGES } else { rules::PAGES | rules::ASIDE };
         let keys = match &self.view {
-            View::Pages { pdf, .. } => rules::ZOOMS | if pdf.sizes.len() > 1 { turn } else { 0 },
+            View::Pages { sizes, .. } => rules::ZOOMS | if sizes.len() > 1 { turn } else { 0 },
             View::Deck(s) if s.deck.slides.len() > 1 => turn,
             View::Media(_) => rules::PLAYER | rules::ASIDE,
             View::Picture { .. } | View::Text(_) => rules::ZOOMS,
@@ -1243,7 +1281,7 @@ impl Viewer {
     /// Which page or slide of how many, and how many can be shown.
     fn leaves(&self) -> Option<(usize, usize)> {
         match &self.view {
-            View::Pages { pdf, page, .. } => Some((*page, pdf.sizes.len())),
+            View::Pages { sizes, page, .. } => Some((*page, sizes.len())),
             View::Deck(s) => Some((s.at, s.deck.slides.len())),
             _ => None,
         }
@@ -1251,7 +1289,8 @@ impl Viewer {
     fn leaf(&self) -> Option<String> {
         let (i, _) = self.leaves().filter(|l| l.1 > 1)?;
         let (word, all) = match &self.view {
-            View::Pages { pdf, .. } => (tr("Page"), pdf.pages),
+            View::Pages { from: Source::Pdf(pdf), .. } => (tr("Page"), pdf.pages),
+            View::Pages { sizes, .. } => (tr("Page"), sizes.len()),
             View::Deck(s) => (tr("Slide"), s.deck.all),
             _ => return None,
         };
@@ -1674,8 +1713,8 @@ impl Viewer {
                 s.strip = s.strip.min(y - tall).max(y + 2.0 * tall + GAP - h);
                 s.settle(h);
             }
-            View::Pages { pdf, page, at, .. } => {
-                *page = i.min(pdf.sizes.len().saturating_sub(1));
+            View::Pages { sizes, page, at, .. } => {
+                *page = i.min(sizes.len().saturating_sub(1));
                 at.1 = 0.0;
             }
             _ => return,
@@ -1695,8 +1734,8 @@ impl Viewer {
     /// The wheel turns pages, one for each step of it. A page larger than the stage is read to its end first.
     fn turn_wheel(&mut self, by: f32) {
         let a = self.area();
-        if let View::Pages { pdf, page, at, .. } = &mut self.view {
-            let free = leaf_at(pdf, *page, a, self.large, *at).1 .1;
+        if let View::Pages { sizes, page, at, .. } = &mut self.view {
+            let free = leaf_at(sizes, *page, a, self.large, *at).1 .1;
             let edge = if by < 0.0 { at.1 >= free - 0.5 } else { at.1 <= 0.5 };
             if !edge {
                 at.1 = (at.1 - by * 90.0).clamp(0.0, free);
@@ -1826,8 +1865,8 @@ impl Viewer {
         match &mut self.view {
             // To the first or the last one.
             View::Pages { .. } | View::Deck(_) if by.abs() >= 1e9 => return self.go(if by < 0.0 { 0 } else { usize::MAX }),
-            View::Pages { pdf, page, at, .. } => {
-                let free = leaf_at(pdf, *page, a, self.large, *at).1;
+            View::Pages { sizes, page, at, .. } => {
+                let free = leaf_at(sizes, *page, a, self.large, *at).1;
                 *at = (at.0.clamp(0.0, free.0), (at.1 + by).clamp(0.0, free.1));
             }
             View::Deck(s) => s.settle(a.h),
@@ -2095,10 +2134,15 @@ impl Viewer {
         let (a, c, scale) = (self.area(), self.pal, self.scale);
         let (turn, wire) = (self.turn, self.wire.clone());
         let large_as = self.large;
-        if let View::Pages { pdf, ready, asked, wide, page, .. } = &mut self.view {
+        if let View::Pages { from, sizes, ready, asked, wide, page, .. } = &mut self.view {
+            // The pages of a comic have the size they have, those of a PDF are drawn to measure.
+            let drawn = matches!(from, Source::Pdf(_));
+            if let Source::Comic(c) = from {
+                c.now.store(*page, Relaxed);
+            }
             // As sharp as it is shown, within reason.
             let sharp = |i: usize| {
-                let r = leaf_at(pdf, i, a, large_as, (0.0, 0.0)).0;
+                let r = leaf_at(sizes, i, a, large_as, (0.0, 0.0)).0;
                 (r.w * scale * (PAGE / (r.w.max(r.h) * scale)).min(1.0)).round().max(1.0) as u32
             };
             let w = sharp(*page);
@@ -2108,14 +2152,18 @@ impl Viewer {
                 asked.clear();
             }
             // The one shown first, then its neighbours.
-            let near: Vec<usize> = [Some(*page), page.checked_add(1), page.checked_sub(1)].into_iter().flatten().filter(|i| *i < pdf.sizes.len()).collect();
+            let near: Vec<usize> = [Some(*page), page.checked_add(1), page.checked_sub(1)].into_iter().flatten().filter(|i| *i < sizes.len()).collect();
             ready.retain(|i, _| near.contains(i));
-            let missing: Vec<(usize, u32)> = near.iter().map(|i| (*i, sharp(*i))).filter(|(i, w)| ready.get(i).is_none_or(|b| b.w.abs_diff(*w) > 2) && asked.insert(*i)).collect();
+            let missing: Vec<(usize, u32)> = near.iter().map(|i| (*i, sharp(*i))).filter(|(i, w)| ready.get(i).is_none_or(|b| drawn && b.w.abs_diff(*w) > 2) && asked.insert(*i)).collect();
             if !missing.is_empty() {
-                let (pdf, wire) = (pdf.clone(), wire.clone());
+                let (from, wire) = (from.clone(), wire.clone());
                 look::thread("pages", move || {
                     for (i, w) in missing {
-                        if !wire.send(News::Page(turn, i, pdf.page(i, w).ok())) {
+                        let p = match &from {
+                            Source::Pdf(p) => p.page(i, w).ok(),
+                            Source::Comic(c) => c.page(i),
+                        };
+                        if !wire.send(News::Page(turn, i, p)) {
                             return;
                         }
                     }
@@ -2167,10 +2215,10 @@ impl Viewer {
                     p.image_fit(b, to, 1.0);
                     p.unclip();
                 }
-                View::Pages { pdf, ready, page, at, .. } => {
-                    let q = leaf_at(pdf, *page, a, large_as, *at).0;
+                View::Pages { from, sizes, ready, page, at, .. } => {
+                    let q = leaf_at(sizes, *page, a, large_as, *at).0;
                     under(p, q);
-                    p.fill(q, 4.0, Color::WHITE);
+                    p.fill(q, 4.0, if matches!(from, Source::Pdf(_)) { Color::WHITE } else { c.track });
                     if let Some(b) = ready.get(page) {
                         p.image(b, q, 4.0, 1.0);
                     }
@@ -2326,9 +2374,9 @@ fn large(d: &Deck, a: Rect) -> Rect {
 }
 /// The place of a page on the stage where it fits as a whole at the usual size, and how far it can be scrolled if it does
 /// not. `at` is how far it is.
-fn leaf_at(pdf: &Pdf, i: usize, a: Rect, large: f32, at: (f32, f32)) -> (Rect, (f32, f32)) {
-    let (w, h) = pdf.sizes.get(i).copied().unwrap_or((1.0, 1.0));
-    let low = if pdf.sizes.len() > 1 { LOW } else { PAD };
+fn leaf_at(sizes: &[(f32, f32)], i: usize, a: Rect, large: f32, at: (f32, f32)) -> (Rect, (f32, f32)) {
+    let (w, h) = sizes.get(i).copied().unwrap_or((1.0, 1.0));
+    let low = if sizes.len() > 1 { LOW } else { PAD };
     let (aw, ah) = ((a.w - 2.0 * PAD).max(1.0), (a.h - PAD - low).max(1.0));
     let k = (aw / w).min(ah / h) * large;
     let (w, h) = (w * k, h * k);
