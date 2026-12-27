@@ -77,7 +77,10 @@ fn work(rx: &Receiver<Want>) {
         if !on() {
             continue;
         }
-        let owner = look::front();
+        let front = look::front();
+        // While a preview comes up, what is in front may be that, or nothing at all. The files are where they were.
+        let was = keys::LOOKING.load(SeqCst);
+        let owner = if matches!(w, Want::Asked(Ask::Switch(_))) && was != 0 && !look::is_explorer(front) && !look::is_arke(front) { was } else { front };
         let ask = match w {
             Want::Away => Ask::Close,
             Want::In => Ask::Focus,

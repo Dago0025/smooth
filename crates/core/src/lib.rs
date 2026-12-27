@@ -17,6 +17,7 @@ pub mod layout;
 pub mod look;
 pub mod looks;
 pub mod markdown;
+pub mod msi;
 pub mod quickadd;
 pub mod release;
 pub mod removal;

@@ -10,6 +10,7 @@ use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Ioctl::*;
 use windows::Win32::System::ProcessStatus::*;
+use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::SystemInformation::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::IO::DeviceIoControl;
@@ -24,6 +25,12 @@ pub struct Disk {
     pub busy: f32,
     /// On another computer.
     pub far: bool,
+}
+impl Disk {
+    /// Whether the numbers mean something. A server that does not tell is given a size that no disk has.
+    pub fn told(&self) -> bool {
+        self.total < 1 << 60
+    }
 }
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Stats {
@@ -289,17 +296,32 @@ fn disk(letter: char) -> Option<Disk> {
         (total > 0).then(|| Disk { letter, label: crate::util::text(&b), free, total, busy: 0.0, far: false })
     }
 }
-/// Where a drive on another computer is, by its letter.
+/// What a drive on another computer is called, by its letter: the name it was given, by the user in Explorer or by the
+/// program that connected it, or else where it is.
 fn remote(letter: char) -> Option<String> {
     let (mut b, mut n) = ([0u16; 512], 512u32);
     let r = unsafe { WNetGetConnectionW(&HSTRING::from(format!("{letter}:")), Some(PWSTR(b.as_mut_ptr())), &mut n) };
-    (r == NO_ERROR).then(|| short(&crate::util::text(&b))).flatten()
+    let path = (r == NO_ERROR).then(|| unc(&crate::util::text(&b)))?;
+    let key = format!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\MountPoints2\{}", path.replace('\\', "#"));
+    let own = crate::util::reg_text(HKEY_CURRENT_USER, &key, "_LabelFromReg").map(|l| l.trim().to_string());
+    own.filter(|l| !l.is_empty()).or_else(|| short(&path))
 }
-/// `\\nas\work\2026` is `2026 (nas)`.
+/// The folder on a web server that Windows shows as a drive, `http://host:port/a`, is `\\host@port\DavWWWRoot\a` to
+/// Explorer. Everything else is what it is.
+fn unc(path: &str) -> String {
+    let path = path.trim_end_matches(['\\', '/']);
+    let Some((safe, rest)) = path.strip_prefix("https://").map(|r| (true, r)).or_else(|| path.strip_prefix("http://").map(|r| (false, r))) else { return path.into() };
+    let (host, dir) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = host.replace(':', "@");
+    let host = if safe { host.split_once('@').map_or(format!("{host}@SSL"), |(h, p)| format!("{h}@SSL@{p}")) } else { host };
+    format!(r"\\{host}\DavWWWRoot{}{}", if dir.is_empty() { "" } else { "\\" }, dir.replace('/', "\\"))
+}
+/// `\\nas\work\2026` is `2026 (nas)`. The root of a web server has no name of its own.
 fn short(path: &str) -> Option<String> {
     let mut parts = path.trim_start_matches('\\').split('\\').filter(|p| !p.is_empty());
     let (host, share) = (parts.next()?, parts.next_back()?);
-    Some(format!("{share} ({host})"))
+    let host = host.split('@').next().unwrap_or(host);
+    Some(if share == "DavWWWRoot" { host.into() } else { format!("{share} ({host})") })
 }
 
 #[cfg(test)]
@@ -310,6 +332,15 @@ mod tests {
         assert_eq!(short(r"\\nas\Lavoro").as_deref(), Some("Lavoro (nas)"));
         assert_eq!(short(r"\\192.168.1.9\dati\2026\").as_deref(), Some("2026 (192.168.1.9)"));
         assert_eq!([short(r"\\nas"), short("")], [None, None]);
+        assert_eq!(short(r"\\cloud.example@SSL@5006\DavWWWRoot").as_deref(), Some("cloud.example"));
+        assert_eq!(short(r"\\cloud.example@SSL\DavWWWRoot\Foto").as_deref(), Some("Foto (cloud.example)"));
+    }
+    #[test]
+    fn drives_on_web_servers() {
+        assert_eq!(unc("http://127.0.0.1:50123/"), r"\\127.0.0.1@50123\DavWWWRoot");
+        assert_eq!(unc("https://nas:5006/a/b"), r"\\nas@SSL@5006\DavWWWRoot\a\b");
+        assert_eq!(unc("https://nas"), r"\\nas@SSL\DavWWWRoot");
+        assert_eq!(unc(r"\\127.0.0.1@50123\DavWWWRoot"), r"\\127.0.0.1@50123\DavWWWRoot");
     }
     #[test]
     fn activity_is_the_time_not_idle() {

@@ -147,7 +147,7 @@ The hook asks where the keyboard is only when Space is pressed: in a list of fil
 right after a letter belongs to a name being typed. Explorer gets the key as well; only the Escape that closes the preview is kept from it.
 
 The preview does not take the keyboard, so the arrow keys go on choosing files in the window it belongs to. It says on its window which other keys it
-can use for what it shows (`core::look::wants`), and the hook sends it those instead of giving them to the list. While it is open it looks there five times a
+can use for what it shows (`core::look::wants`), and the hook sends it those instead of giving them to the list. While it is open it looks there ten times a
 second for what is selected. A click into the text takes the keyboard, to copy from there; other clicks do not.
 
 It is laid out like Quick Look of Arke, down to the greys and the keys, so that there is one way to look into a file and not two. Only the look and the
@@ -168,14 +168,24 @@ That is the form the setting *Preview program for Quick Look* of [Arke](https://
 not hear when the preview is closed in another way than by its own space bar, and then does not send the next change of the selection. As `Toggle` with another file shows
 that file instead of closing, the next Space puts it right.
 
-Left and right show the next file: while the preview has the keyboard (after Tab, or a click into a folder), and with the buttons at any time. In a window of
+Left and right show the next file, wherever the keyboard is, unless there are pages to turn or a film to move in; so do the buttons. In a window of
 Explorer the selection moves along, in the order it has there; otherwise the files go by their names.
 
 Presentations are read by `core/slides.rs` from the packed XML and painted by `shell/deck.rs`, so they look the same whether PowerPoint is there or not, and a
 slide is there at once. It knows what most slides are made of: layouts, masters, colours of the design, text, pictures, simple shapes, tables, SmartArt
 by the drawing that comes with it. Charts are drawn anew from their numbers by `core/charts.rs`, so they say the same but look simpler. Three small crates came with this and Markdown: `miniz_oxide`, `roxmltree`, `pulldown-cmark`.
 
-Text and other programs' previews are windows inside the preview; everything else is painted. SVG is drawn by Direct2D, which knows no text and no style sheets in it.
+Web pages are shown by WebView2, the browser that is part of Windows 11 (`platform/page.rs`, crate `webview2-com`). Their scripts run, as many pages are empty
+without them, but in the sandbox of the browser: no way to another address, no windows, downloads, dialogs or permissions, no sound, and a private profile, so
+nothing stays. Without WebView2 the page is shown as text. Installers are read as the database they are (`platform/msi.rs`, `core/msi.rs`) and written out as
+Markdown; nothing in them runs.
+
+Steps with the arrow keys are counted in one place (`Viewer::step`), one search at a time, so that none is lost and none starts from an old file. In Explorer
+the preview selects the next file itself. Arke cannot be told to, so it gets the arrow key that means "next" in its view: right if its files lie side by side,
+which it tells screen readers, or else down. A preview of another program may take the keyboard; the hook then sends the arrow keys, Space and Escape to the
+preview (`core::look::GUEST`).
+
+Text, web pages and other programs' previews are windows inside the preview; everything else is painted. SVG is drawn by Direct2D, which knows no text and no style sheets in it.
 
 ## Another file manager
 

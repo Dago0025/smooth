@@ -3,8 +3,9 @@
 use crate::image::{self, Pixels};
 use crate::util::{hwnd, id, take, text, to_local};
 use crate::Post;
-use smooth_core::look::{pipe, Ask};
+use smooth_core::look::{pipe, Ask, GUEST};
 use std::io::Read;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use windows::core::*;
 use windows::Data::Pdf::*;
 use windows::Storage::StorageFile;
@@ -18,6 +19,8 @@ use windows::Win32::System::Pipes::*;
 use windows::Win32::System::SystemServices::SFGAO_FOLDER;
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation, IUIAutomationElement};
+use windows::Win32::UI::Input::KeyboardAndMouse::{MapVirtualKeyW, MAPVK_VK_TO_VSC, VK_DOWN, VK_LEFT, VK_RIGHT, VK_UP};
 use windows::Win32::UI::Shell::PropertiesSystem::{IInitializeWithFile, IInitializeWithStream};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -32,16 +35,20 @@ fn class(h: HWND) -> String {
 fn is_desktop(class: &str) -> bool {
     matches!(class, "Progman" | "WorkerW")
 }
-/// The class of whatever has the keyboard in a window.
-fn focused(h: HWND) -> String {
+/// Whatever has the keyboard in a window.
+fn focus(h: HWND) -> HWND {
     let mut g = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
     unsafe {
         let t = GetWindowThreadProcessId(h, None);
         if t == 0 || GetGUIThreadInfo(t, &mut g).is_err() {
-            return String::new();
+            return HWND::default();
         }
     }
-    class(g.hwndFocus)
+    g.hwndFocus
+}
+/// Its class.
+fn focused(h: HWND) -> String {
+    class(focus(h))
 }
 /// Whether the keyboard is in a list of files of Explorer, or on the desktop. While a name is being changed, or in the
 /// address and the search, it is somewhere else. Sends nothing to anybody, so the keyboard hook may ask.
@@ -67,8 +74,25 @@ pub fn want(window: isize, keys: u32) {
         let _ = SetPropW(hwnd(window), WANTS, Some(HANDLE(keys as usize as _)));
     }
 }
-pub fn wanted() -> u32 {
-    unsafe { FindWindowW(PREVIEW, None).map_or(0, |h| GetPropW(h, WANTS).0 as usize as u32) }
+/// What it wants while the keyboard is in that window, or in what another program shows inside the preview.
+pub fn wanted(owner: isize) -> u32 {
+    unsafe {
+        let Ok(h) = FindWindowW(PREVIEW, None) else { return 0 };
+        let all = GetPropW(h, WANTS).0 as usize as u32;
+        // Not while a name is typed, or in the tree beside the files.
+        if in_front(owner) && (!is_explorer(owner) || in_files()) {
+            all & !GUEST
+        } else if all & GUEST != 0 && GetForegroundWindow() == h && process(focus(h)) != process(h) {
+            GUEST
+        } else {
+            0
+        }
+    }
+}
+fn process(h: HWND) -> u32 {
+    let mut p = 0;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut p)) };
+    p
 }
 /// Whether it is Explorer whose window this is, which can be asked what is selected.
 pub fn is_explorer(owner: isize) -> bool {
@@ -90,27 +114,90 @@ pub fn selected(owner: isize) -> Option<String> {
     }
 }
 /// Select the file that comes `by` places after `path` in a window of Explorer, in the order it has there. `None` if `path`
-/// is not the one with the frame; nothing inside if there is no further one.
-pub fn step(owner: isize, path: &str, by: i32) -> Option<Option<String>> {
+/// is not the one with the frame, unless it is `known` that it was chosen there and the frame has only moved on since;
+/// nothing inside if there is no further one.
+pub fn step(owner: isize, path: &str, by: i32, known: bool) -> Option<Option<String>> {
     unsafe {
         let view = files_of(owner)?;
         let mut i = view.GetFocusedItem().ok()?;
-        if !smooth_core::look::same(&nth(&view, i)?, path) {
+        if !known && !smooth_core::look::same(&nth(&view, i)?, path) {
             return None;
         }
         let n = view.ItemCount(SVGIO_ALLVIEW).ok()?;
-        loop {
-            i += by;
+        let (mut left, mut to) = (by.abs(), None);
+        while left > 0 {
+            i += by.signum();
             if i < 0 || i >= n {
-                return Some(None);
+                break;
             }
             // What is no file, like the bin on the desktop, is passed over.
             if let Some(p) = nth(&view, i) {
-                view.SelectItem(i, (SVSI_SELECT.0 | SVSI_DESELECTOTHERS.0 | SVSI_ENSUREVISIBLE.0 | SVSI_FOCUSED.0) as u32).ok()?;
-                return Some(Some(p));
+                to = Some((i, p));
+                left -= 1;
             }
         }
+        let Some((i, p)) = to else { return Some(None) };
+        view.SelectItem(i, (SVSI_SELECT.0 | SVSI_DESELECTOTHERS.0 | SVSI_ENSUREVISIBLE.0 | SVSI_FOCUSED.0) as u32).ok()?;
+        Some(Some(p))
     }
+}
+pub fn is_arke(owner: isize) -> bool {
+    class(hwnd(owner)) == "ArkeWindow"
+}
+/// Have Arke choose the file `by` places further. It goes by its own order and says itself what is chosen then, as if the
+/// arrow key had been pressed there: down where files are below each other, right where they are side by side. There, left
+/// and right would fold folders, or leave for another one.
+pub fn step_arke(owner: isize, by: i32) {
+    let vk = match (side_by_side(owner), by < 0) {
+        (true, true) => VK_LEFT,
+        (true, false) => VK_RIGHT,
+        (false, true) => VK_UP,
+        (false, false) => VK_DOWN,
+    };
+    unsafe {
+        let code = (MapVirtualKeyW(vk.0 as u32, MAPVK_VK_TO_VSC) as isize) << 16 | 1 << 24 | 1;
+        for i in 0..by.abs() {
+            // It moves on from what it has drawn, so it needs a moment in between.
+            if i > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(35));
+            }
+            let _ = PostMessageW(Some(hwnd(owner)), WM_KEYDOWN, WPARAM(vk.0 as usize), LPARAM(code));
+            let _ = PostMessageW(Some(hwnd(owner)), WM_KEYUP, WPARAM(vk.0 as usize), LPARAM(code | 0xc000_0000u32 as i32 as isize));
+        }
+    }
+}
+/// Whether the files of a window lie next to each other, going by what it tells screen readers about the one that has the
+/// keyboard, and those before and after it. What it was the last time counts while the keyboard is elsewhere.
+fn side_by_side(owner: isize) -> bool {
+    static LAST: AtomicBool = AtomicBool::new(false);
+    let ask = || unsafe {
+        let a: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
+        let walk = a.ControlViewWalker().ok()?;
+        // It begins to tell only when it is asked, and until then the window itself seems to have the keyboard.
+        for _ in 0..8 {
+            let there = || {
+                let e = a.GetFocusedElement().ok().filter(|e| e.CurrentNativeWindowHandle().is_ok_and(|h| h.is_invalid()))?;
+                let r = e.CurrentBoundingRectangle().ok()?;
+                let next = |n: Result<IUIAutomationElement>| n.ok()?.CurrentBoundingRectangle().ok().filter(|n| n.bottom > n.top);
+                let level = |n: &RECT| (r.top - n.top).abs() * 2 < r.bottom - r.top;
+                // At the end of a row the next one is at the beginning of another. Only the last file of all needs the one
+                // before it.
+                match next(walk.GetNextSiblingElement(&e)) {
+                    Some(n) => Some(level(&n) || (r.left - n.left) * 2 > r.right - r.left),
+                    None => next(walk.GetPreviousSiblingElement(&e)).map(|n| level(&n)),
+                }
+            };
+            if let Some(b) = there() {
+                return Some(b);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        None
+    };
+    if front() == owner {
+        LAST.store(ask().unwrap_or(false), Relaxed);
+    }
+    LAST.load(Relaxed)
 }
 /// Where a file is among those around it.
 #[derive(Clone, Copy, Debug, PartialEq)]
