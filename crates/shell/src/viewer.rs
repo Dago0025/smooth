@@ -1611,7 +1611,7 @@ impl Viewer {
             Ev::Ask(Ask::Toggle(p) | Ask::Switch(p), owner) => {
                 // Arke says what is selected in it, and Explorer is looked at.
                 let new = if owner != 0 && owner != self.window { owner } else { self.owner.load(Relaxed) };
-                self.tell(Some(p.as_str()).filter(|_| !look::is_explorer(new)));
+                self.tell((!look::is_explorer(new)).then_some(p.as_str()));
                 if owner != 0 && owner != self.window {
                     self.owner.store(owner, Relaxed);
                 }
