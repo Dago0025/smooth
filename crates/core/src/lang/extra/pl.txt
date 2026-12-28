@@ -145,3 +145,4 @@ slide|slides = slajd|slajdy|slajdów
 event|events = wydarzenie|wydarzenia|wydarzeń
 open task|open tasks = otwarte zadanie|otwarte zadania|otwartych zadań
 file|files = plik|pliki|plików
+message|messages = wiadomość|wiadomości|wiadomości

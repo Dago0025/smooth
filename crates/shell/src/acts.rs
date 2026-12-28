@@ -231,6 +231,15 @@ impl App {
                 self.st.tab = t;
                 self.dirty |= topic::VIEW;
             }
+            Act::Chats => {
+                let there = self.is_open(&What::Home, at.monitor) && !self.soft;
+                if there && self.st.tab == Tab::Chats && !self.st.whole_day {
+                    self.close(true)
+                } else {
+                    (self.st.tab, self.st.whole_day) = (Tab::Chats, false);
+                    self.open(What::Home, Some(at.monitor), None)
+                }
+            }
             Act::Paste(id) => self.paste(id),
             Act::StashCopy(id) => self.copy_item(id),
             Act::Sign(c) => self.write_sign(c),

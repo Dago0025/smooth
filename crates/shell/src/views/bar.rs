@@ -619,7 +619,43 @@ fn rest(f: &mut Flow, st: &State) {
     f.gap(18.0);
 }
 
+/// The bell for messages from chats, a button of its own in the pill. At rest it is always there; while the pill
+/// tells something else, only if there are some. Never who wrote or what, as everybody can see the bar.
+fn bell(f: &mut Flow, st: &State) {
+    let c = f.c;
+    let Some(n) = st.chats() else { return };
+    if match st.pill() {
+        Pill::Idle => false,
+        Pill::Media | Pill::Timer | Pill::Next(..) | Pill::Agents => n == 0,
+        _ => true,
+    } {
+        return;
+    }
+    f.gap(-6.0);
+    let from = f.x;
+    f.gap(8.0);
+    f.icon(g::BELL, 15.0, if n > 0 { c.accent } else { c.faint });
+    if n > 0 {
+        f.gap(5.0);
+        f.text(&if n > 99 { "99+".into() } else { n.to_string() }, 12.5, 600, c.text);
+    }
+    f.gap(8.0);
+    let r = rect(from, 7.0, f.x - from, f.h - 14.0);
+    if let Some(ui) = &mut f.ui {
+        let what = if n > 0 { plural(n as u64, "message", "messages") } else { tr("No messages").into() };
+        let s = ui.spot(r, tr("Chats"), within(st, r.h / 2.0), Act::Chats);
+        s.alt = Act::Open(What::Menu(Menu::Bar));
+        s.tip = Some(format!("{}: {what}", tr("Chats")));
+        s.detail = what;
+    }
+    f.gap(8.0);
+}
+
 fn pill(f: &mut Flow, st: &State) {
+    says(f, st);
+    bell(f, st);
+}
+fn says(f: &mut Flow, st: &State) {
     let c = f.c;
     match st.pill() {
         Pill::Idle => rest(f, st),

@@ -321,3 +321,4 @@ slide|slides = diapositiva|diapositive
 event|events = evento|eventi
 open task|open tasks = attività aperta|attività aperte
 file|files = file|file
+message|messages = messaggio|messaggi

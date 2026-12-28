@@ -203,6 +203,8 @@ pub enum Act {
     TimerPause,
     TimerStop,
     Tab(Tab),
+    /// The home panel with the messages from chats.
+    Chats,
     /// Copy it and put it where the user was writing.
     Paste(u64),
     StashCopy(u64),
@@ -881,6 +883,11 @@ impl State {
         let apart = self.cfg.home.chats;
         self.notes.iter().filter(move |n| (apart && n.chat.is_some()) == (t == Tab::Chats))
     }
+    /// How many messages from chats wait; `None` if they have no tab.
+    pub fn chats(&self) -> Option<usize> {
+        let h = &self.cfg.home;
+        (h.notifications && h.chats).then(|| self.notes_on(Tab::Chats).count())
+    }
 }
 
 #[cfg(test)]
@@ -934,6 +941,20 @@ mod tests {
         st.now = d.at(23 * 60 + 30);
         st.own = vec![own("Birthday", d.add(1).at(0))];
         assert_eq!(st.next_event(), None);
+    }
+    #[test]
+    fn the_bell_counts_only_what_its_tab_has() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let note = |id, chat| os::notify::Note { id, app: "x".into(), aumid: String::new(), title: String::new(), body: String::new(), at: 0, face: None, link: None, chat };
+        st.notes = vec![note(1, None)];
+        assert_eq!(st.chats(), Some(0));
+        st.notes.push(note(2, Some(smooth_core::toast::Chat::WhatsApp)));
+        st.notes.push(note(3, Some(smooth_core::toast::Chat::Meet)));
+        assert_eq!(st.chats(), Some(2));
+        st.cfg.home.chats = false;
+        assert_eq!(st.chats(), None);
+        (st.cfg.home.chats, st.cfg.home.notifications) = (true, false);
+        assert_eq!(st.chats(), None);
     }
     #[test]
     fn a_pill_at_rest_says_something_useful() {

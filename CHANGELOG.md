@@ -3,6 +3,14 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.7
+
+### New
+
+- A bell in the pill, next to the greeting, for messages from WhatsApp, Telegram, Google Chat and Meet. It lights up with their number, and a click opens the
+  home panel at *Chats*. While the pill shows music, a timer or an event, it is there only if messages wait. It says how many, never who wrote or what. It
+  goes with *Chats apart* in the settings of the home panel.
+
 ## 0.6.6
 
 ### New
