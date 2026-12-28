@@ -1353,6 +1353,10 @@ impl App {
         } else if let Some(t) = text.filter(|t| !t.trim().is_empty()) {
             self.keep(StashKind::Text(t));
         }
+        if self.panel() == Some(&What::Clips) {
+            // Show what has just arrived, and not what was selected before.
+            self.first_clip();
+        }
         self.after(Tick::Unhover, 1200);
     }
     /// Asked for by a screen reader.

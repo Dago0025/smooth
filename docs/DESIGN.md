@@ -241,8 +241,8 @@ Explorer lets the programs under `Run` in the registry wait, until the computer 
 the user signs in (`core/startup.rs` writes it, `platform/startup.rs` hands it over). That needs no administrator. If it is not allowed, the entry under
 `Run` is used after all, and an entry from an earlier version is exchanged for the task (`install::hurry`).
 
-What a task starts belongs to it, and *End* takes all of that along: the bar, the guard, and every program opened from Start. So the task runs `smooth --start`,
-which starts the bar outside of the task and ends. The priority is set, because tasks get a low one, which everything started from Start would inherit.
+While a task runs, *End* takes along all it has started: the bar, the guard, and every program opened from Start. So the task runs `smooth --start`,
+which starts the bar and ends. The task is over then, and there is nothing left to end. The priority is set, because tasks get a low one, which everything started from Start would inherit.
 
 That early, services of Windows may not answer yet. The threads for sound, media and notifications ask again for a minute (`util::patiently`).
 
