@@ -44,6 +44,7 @@ choose, and a button to join when an event has a Meet, Zoom or Teams address, al
 
 **What you copied** opens with <kbd>Win</kbd>+<kbd>V</kbd>: texts, links, colours, files, and pictures you can actually see.
 Type to search, arrows to choose, and <kbd>Enter</kbd> puts it right where you were typing. What you use often can be kept for good.
+A row of special characters is above it, and all of them are a click away: `«`, `→`, `È`, `½`.
 
 **A screenshot** flies into the pill and waits there for a few seconds. Drag it straight into a chat or a folder, or point at it for a
 closer look and draw on it. If you do nothing, it goes away by itself, and is in the list if you need it later.

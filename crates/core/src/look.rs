@@ -308,27 +308,34 @@ pub fn pipe(sid: &str) -> String {
     format!("Smooth.Look.{sid}")
 }
 
-/// The size of the preview on a screen of that size: most of it, but not more than is good to look at. What the user
-/// has dragged it to goes first, as long as there is room.
-pub fn card(room: (f32, f32), own: (Option<f32>, Option<f32>)) -> (f32, f32) {
-    let side = |all: f32, most: f32, least: f32, own: Option<f32>| {
-        let free = (all - (all * 0.06).max(24.0) * 2.0).max(1.0);
-        own.map_or(free.min(most), |o| o.max(least).min(free)).round()
-    };
-    (side(room.0, 1280.0, 420.0, own.0), side(room.1, 960.0, 280.0, own.1))
+/// The most of a screen the preview takes.
+pub fn room(screen: (f32, f32)) -> (f32, f32) {
+    let side = |all: f32| (all - (all * 0.06).max(24.0) * 2.0).max(1.0);
+    (side(screen.0), side(screen.1))
+}
+/// Smaller than this it has no room for its name and its buttons.
+const LEAST: (f32, f32) = (440.0, 240.0);
+/// The size of the preview on a screen of that size: what its content asks for, or what the user has dragged a side to.
+pub fn card(screen: (f32, f32), want: (f32, f32), own: (Option<f32>, Option<f32>)) -> (f32, f32) {
+    let free = room(screen);
+    let side = |free: f32, least: f32, want: f32, own: Option<f32>| own.unwrap_or(want).max(least).min(free);
+    (side(free.0, LEAST.0, want.0, own.0), side(free.1, LEAST.1, want.1, own.1))
+}
+/// As it is, or smaller in the same shape so that it fits.
+pub fn shrink(size: (f32, f32), most: (f32, f32)) -> (f32, f32) {
+    let k = (most.0 / size.0.max(0.01)).min(most.1 / size.1.max(0.01)).min(1.0);
+    (size.0 * k, size.1 * k)
 }
 /// What the preview remembers from one time to the next.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Habits {
-    pub w: Option<f32>,
-    pub h: Option<f32>,
     pub volume: f64,
     pub muted: bool,
 }
 impl Default for Habits {
     fn default() -> Self {
-        Habits { w: None, h: None, volume: 1.0, muted: false }
+        Habits { volume: 1.0, muted: false }
     }
 }
 
@@ -543,12 +550,22 @@ mod tests {
     }
     #[test]
     fn sizes() {
-        assert_eq!(card((1920.0, 1080.0), (None, None)), (1280.0, 950.0));
-        assert_eq!(card((3840.0, 2160.0), (None, None)), (1280.0, 960.0));
-        assert_eq!(card((1280.0, 720.0), (None, None)), (1126.0, 634.0));
-        // Dragged larger than the usual most, smaller than is useful, and beyond the screen.
-        assert_eq!(card((1920.0, 1080.0), (Some(1500.0), Some(10.0))), (1500.0, 280.0));
-        assert_eq!(card((800.0, 600.0), (Some(5000.0), None)), (704.0, 528.0));
+        let screen = (1920.0, 1080.0);
+        let none = (None, None);
+        // As large as what is in it, but not too small for the buttons and not beyond the screen.
+        assert_eq!(card(screen, (800.0, 600.0), none), (800.0, 600.0));
+        assert_eq!(card(screen, (32.0, 32.0), none), (440.0, 240.0));
+        let (w, h) = card(screen, (9000.0, 9000.0), none);
+        assert!((w - 1689.6).abs() < 0.01 && (h - 950.4).abs() < 0.01);
+        // One side dragged, the other as before; and beyond the screen.
+        assert_eq!(card(screen, (800.0, 600.0), (Some(1000.0), None)), (1000.0, 600.0));
+        assert_eq!(card(screen, (800.0, 600.0), (None, Some(10.0))), (800.0, 240.0));
+        assert_eq!(card((800.0, 600.0), (100.0, 100.0), (Some(5000.0), None)), (704.0, 240.0));
+        // The same shape, and never blown up.
+        assert_eq!([shrink((4000.0, 2000.0), (1000.0, 800.0)), shrink((30.0, 40.0), (1000.0, 800.0))], [(1000.0, 500.0), (30.0, 40.0)]);
+        // A file from before, which had a size in it.
+        let old: Habits = serde_json::from_str(r#"{"w":900.0,"h":null,"volume":0.5,"muted":true}"#).unwrap();
+        assert_eq!(old, Habits { volume: 0.5, muted: true });
     }
     #[test]
     fn sizes_of_text() {

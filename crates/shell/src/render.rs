@@ -188,10 +188,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Update
         }
-        "clips" | "clips-pictures" | "clips-search" | "clips-empty" | "shot" | "pill-shot" => {
+        "clips" | "clips-pictures" | "clips-signs" | "clips-search" | "clips-empty" | "shot" | "pill-shot" => {
             copy(st);
             if name.ends_with("pictures") {
                 st.sort = Sort::Pictures;
+            }
+            if name.ends_with("signs") {
+                st.sort = Sort::Signs;
             }
             if name.ends_with("search") {
                 st.drafts.insert(Field::Clips, TextBox::new("the"));
@@ -201,6 +204,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             st.field = Some(Field::Clips);
             st.clips = st.stash.find(st.draft(Field::Clips), st.sort);
+            st.find_signs();
             st.selected = st.newest();
             match name {
                 "shot" => What::Shot,

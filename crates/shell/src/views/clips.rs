@@ -6,6 +6,7 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_compose::{Align, TextStyle};
 use smooth_core::i18n::{plural, tr};
+use smooth_core::signs::{self, Group};
 use smooth_core::stash::{Sort, StashItem, StashKind};
 use smooth_core::{rect, Rect};
 
@@ -17,11 +18,17 @@ const HEAD: f32 = 28.0;
 /// Pictures stand next to each other when there is nothing else in the list.
 pub const COLS: usize = 4;
 const CELL: f32 = 138.0;
+/// The row of signs above the list, and a line of them in a list of their own.
+const AT_HAND: f32 = 38.0;
+const SIGN: f32 = 50.0;
 /// How many rows Page Up and Page Down go.
 pub const PAGE: usize = 6;
 
 pub fn size(ctx: Ctx) -> (f32, f32) {
     (800.0f32.min(ctx.w - 24.0), (PAD + TOP + 12.0 + LIST + 12.0 + 20.0 + PAD).min(crate::layout::room(ctx)))
+}
+fn signs(st: &State) -> bool {
+    st.sort == Sort::Signs
 }
 fn grid(st: &State) -> bool {
     st.sort == Sort::Pictures
@@ -33,7 +40,7 @@ pub fn draw(ui: &mut Ui) {
     let mut top = a.cut_top(TOP);
     let sorts: Vec<_> = Sort::ALL.iter().map(|s| (sort_name(*s).to_string(), *s == st.sort, Act::Sort(*s))).collect();
     let w: f32 = sorts.iter().map(|s| ui.p.measure(&s.0, 12.5, 600) + 26.0).fold(0.0, f32::max) * sorts.len() as f32;
-    ui.segments(top.cut_right(w.min(top.w * 0.55)), &sorts);
+    ui.segments(top.cut_right(w.min(top.w * 0.6)), &sorts);
     top.cut_right(10.0);
     // What is kept for good stays, so there has to be something else to clear.
     if st.clips.iter().any(|id| st.stash.get(*id).is_some_and(|i| !i.pinned)) {
@@ -46,15 +53,18 @@ pub fn draw(ui: &mut Ui) {
         // Without words on it, it says them when pointed at.
         ui.spot(b, clear, 14.0, Act::StashClear).tip = Some(clear.to_string());
     }
-    ui.field(top, Field::Clips, tr("Search what you copied"), Some(g::SEARCH), 15.0);
+    ui.field(top, Field::Clips, if signs(st) { tr("Search characters") } else { tr("Search what you copied") }, Some(g::SEARCH), 15.0);
     a.cut_top(12.0);
 
     let mut foot = a.cut_bottom(20.0);
     a.cut_bottom(12.0);
-    let n = plural(st.clips.len() as u64, "item", "items");
+    let n = if signs(st) { plural(st.signs.len() as u64, "character", "characters") } else { plural(st.clips.len() as u64, "item", "items") };
     let w = ui.p.measure(&n, 11.5, 400) + 4.0;
     ui.right(&n, foot.cut_right(w), 11.5, 400, c.faint);
-    for (key, what) in [("Enter", tr("Paste")), ("Ctrl + Enter", tr("Only copy")), ("Ctrl + P", tr("Keep")), ("Del", tr("Delete")), ("Esc", tr("Close"))] {
+    for (key, what) in [("Enter", if signs(st) { tr("Write") } else { tr("Paste") }), ("Ctrl + Enter", tr("Only copy")), ("Ctrl + P", tr("Keep")), ("Del", tr("Delete")), ("Esc", tr("Close"))] {
+        if signs(st) && matches!(key, "Ctrl + P" | "Del") {
+            continue;
+        }
         let k = foot.cut_left(ui.p.measure(key, 11.0, 600) + 12.0);
         ui.p.fill(k, 6.0, c.track);
         ui.center(key, k, 11.0, 600, c.dim);
@@ -63,6 +73,21 @@ pub fn draw(ui: &mut Ui) {
         ui.text(what, foot.cut_left(w), 11.5, 400, c.faint);
     }
 
+    if signs(st) {
+        if st.signs.is_empty() {
+            return ui.empty(a, g::SEARCH, tr("Nothing found"), st.draft(Field::Clips));
+        }
+        let lines = st.sign_lines();
+        ui.out.body = Some((a, lines.iter().map(|l| SIGN + if l.0.is_some() { HEAD } else { 0.0 }).sum()));
+        return;
+    }
+    if !st.signs.is_empty() {
+        at_hand(ui, a.cut_top(AT_HAND));
+        a.cut_top(10.0);
+        if st.clips.is_empty() && !st.draft(Field::Clips).trim().is_empty() {
+            return;
+        }
+    }
     if st.clips.is_empty() {
         if !st.draft(Field::Clips).trim().is_empty() {
             return ui.empty(a, g::SEARCH, tr("Nothing found"), st.draft(Field::Clips));
@@ -93,6 +118,45 @@ fn sort_name(s: Sort) -> &'static str {
         Sort::Pictures => tr("Pictures"),
         Sort::Texts => tr("Texts"),
         Sort::Files => tr("Files"),
+        Sort::Signs => tr("Characters"),
+    }
+}
+fn group_name(g: Group) -> &'static str {
+    match g {
+        Group::Letters => tr("Letters"),
+        Group::Quotes => tr("Quotes and dashes"),
+        Group::Money => tr("Currencies"),
+        Group::Maths => tr("Mathematics"),
+        Group::Arrows => tr("Arrows"),
+        Group::Marks => tr("Marks"),
+        Group::Code => tr("For code"),
+    }
+}
+/// One sign, to be written with a click.
+fn sign(ui: &mut Ui, c: char, r: Rect, size: f32, radius: f32) {
+    let name = signs::get(c).map_or("", |s| s.name());
+    let s = ui.spot(r, name, radius, Act::Sign(c));
+    s.tip = Some(name.into());
+    s.alt = Act::SignCopy(c);
+    if c == '\u{a0}' {
+        // It has no shape of its own.
+        let q = r.center(r.w * 0.34, 5.0).offset(0.0, 4.0);
+        for l in [rect(q.x, q.y, 1.4, q.h), rect(q.right() - 1.4, q.y, 1.4, q.h), rect(q.x, q.bottom() - 1.4, q.w, 1.4)] {
+            ui.p.fill(l, 0.0, ui.c.text);
+        }
+        return;
+    }
+    ui.center(&c.to_string(), r, size, 400, ui.c.text);
+}
+/// The row above what was copied: the signs used last and the usual ones, or those a search has found.
+fn at_hand(ui: &mut Ui, mut a: Rect) {
+    let st = ui.st;
+    ui.p.fill(a, 12.0, ui.c.well);
+    let more = a.cut_right(AT_HAND + 4.0).center(AT_HAND - 6.0, AT_HAND - 6.0);
+    ui.icon_button(more, g::MORE, tr("All characters"), Act::Sort(Sort::Signs)).tip = Some(tr("All characters").into());
+    let cells = a.inset(4.0, 3.0).columns(State::AT_HAND, 2.0);
+    for (c, r) in st.signs.iter().zip(cells) {
+        sign(ui, *c, r, 16.0, 9.0);
     }
 }
 /// How many of those in the list are kept for good; they come first.
@@ -103,6 +167,22 @@ fn pins(st: &State) -> usize {
 pub fn body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area();
+    if signs(st) {
+        for (group, line) in st.sign_lines() {
+            if let Some(g) = group {
+                ui.text(group_name(g), a.cut_top(HEAD).inset(6.0, 0.0), 12.0, 600, c.faint);
+            }
+            for (n, r) in line.zip(a.cut_top(SIGN).columns(State::SIGNS, 6.0)) {
+                let q = r.inset(0.0, 3.0);
+                if n == st.selected {
+                    ui.out.ring = Some((q, 12.0));
+                }
+                ui.p.fill(q, 12.0, c.well);
+                sign(ui, st.signs[n], q, 20.0, 12.0);
+            }
+        }
+        return;
+    }
     if grid(st) {
         for (n, row) in st.clips.chunks(COLS).enumerate() {
             for (k, (id, r)) in row.iter().zip(a.cut_top(CELL).columns(COLS, 10.0)).enumerate() {

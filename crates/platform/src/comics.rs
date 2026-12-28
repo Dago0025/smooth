@@ -64,12 +64,14 @@ pub struct Comic {
     /// The places of the pages in the archive, in the order they are read.
     pages: Vec<usize>,
     reader: Mutex<Option<Reader>>,
+    /// Another one for the small pictures, so that neither has to go back for the other.
+    small: Mutex<Option<Reader>>,
     /// The page that is looked at. Whoever wants another one far from it is too late.
     pub now: AtomicUsize,
 }
 impl Comic {
     pub fn open(path: &str) -> Result<Comic> {
-        let mut c = Comic { lib: Library::load()?, path: HSTRING::from(path), pages: vec![], reader: Mutex::new(None), now: AtomicUsize::new(0) };
+        let mut c = Comic { lib: Library::load()?, path: HSTRING::from(path), pages: vec![], reader: Mutex::new(None), small: Mutex::new(None), now: AtomicUsize::new(0) };
         let mut r = c.start()?;
         let mut found = vec![];
         while let Some(name) = c.next(&mut r) {
@@ -124,8 +126,15 @@ impl Comic {
     }
     /// A page as a picture. Slow, and in some archives slower the further back it is.
     pub fn page(&self, i: usize) -> Option<Pixels> {
-        let mut slot = self.reader.lock().unwrap_or_else(|e| e.into_inner());
-        if i.abs_diff(self.now.load(Relaxed)) > 1 {
+        self.read(&self.reader, i, SIDE, || i.abs_diff(self.now.load(Relaxed)) <= 1)
+    }
+    /// The same, with no side longer than that. `wanted` is asked once it is its turn.
+    pub fn small(&self, i: usize, side: u32, wanted: impl Fn() -> bool) -> Option<Pixels> {
+        self.read(&self.small, i, side, wanted)
+    }
+    fn read(&self, slot: &Mutex<Option<Reader>>, i: usize, side: u32, wanted: impl Fn() -> bool) -> Option<Pixels> {
+        let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if !wanted() {
             return None;
         }
         let to = *self.pages.get(i)?;
@@ -157,12 +166,12 @@ impl Comic {
         };
         *slot = Some(r);
         drop(slot);
-        whole.then(|| image::decode(&v, SIDE).ok()).flatten()
+        whole.then(|| image::decode(&v, side).ok()).flatten()
     }
 }
 impl Drop for Comic {
     fn drop(&mut self) {
-        if let Some(r) = self.reader.get_mut().ok().and_then(|r| r.take()) {
+        for r in [self.reader.get_mut().ok().and_then(|r| r.take()), self.small.get_mut().ok().and_then(|r| r.take())].into_iter().flatten() {
             self.end(r);
         }
     }

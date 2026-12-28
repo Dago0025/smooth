@@ -65,9 +65,11 @@ pub enum Sort {
     Pictures,
     Texts,
     Files,
+    /// Nothing that was copied, but signs to be written (`signs.rs`).
+    Signs,
 }
 impl Sort {
-    pub const ALL: [Sort; 4] = [Sort::All, Sort::Pictures, Sort::Texts, Sort::Files];
+    pub const ALL: [Sort; 5] = [Sort::All, Sort::Pictures, Sort::Texts, Sort::Files, Sort::Signs];
 }
 
 impl StashItem {
@@ -111,6 +113,7 @@ impl StashItem {
             Sort::Pictures => self.face().is_some(),
             Sort::Texts => matches!(self.kind, StashKind::Text(_) | StashKind::Code { .. }),
             Sort::Files => matches!(self.kind, StashKind::Files(_)),
+            Sort::Signs => false,
         }
     }
     /// What a search looks through.

@@ -151,8 +151,15 @@ can use for what it shows (`core::look::wants`), and the hook sends it those ins
 second for what is selected. A click into the text takes the keyboard, to copy from there; other clicks do not.
 
 It is laid out like Quick Look of Arke, down to the greys and the keys, so that there is one way to look into a file and not two. Only the look and the
-behaviour are the same: Arke is under the AGPL, and none of its code is in here. What the preview remembers (its size, the volume) is in `look.json`, as
+behaviour are the same: Arke is under the AGPL, and none of its code is in here. What the preview remembers (the volume) is in `look.json`, as
 the settings are the bar's to write.
+
+The window is as large as what is in it asks for (`Viewer::wish`), within a frame that `core::look::card` sets, and keeps its middle from file to file. A film
+and the text box say how large they are only once they are there; other programs' previews and web pages never do, so those get a usual size. A side the user has
+dragged is kept until the window is closed.
+
+The small pages at the side are drawn on a thread of their own, only those in view, and those that have scrolled away by the time it is their turn are left out.
+For a comic it reads the archive a second time, so that the large page never waits for a small one.
 
 Textures of games (`core/dds.rs`) are unpacked here, as Windows reads only three of their formats.
 Comics are opened with `archiveint.dll`, the library of Windows behind `tar`, which knows RAR as well (`platform/comics.rs`). It reads
@@ -205,6 +212,9 @@ picture, so the same one is never there twice. There is room for 60 pictures and
 Pasting is a short wait rather than an action. The thing goes on the clipboard, the window from before gets the keyboard back, and Ctrl+V is only
 pressed once that window has had it for a moment and *every key is up*. An Enter still held down would repeat in the other window, and in a chat that
 sends the message. If the window does not come, or runs as administrator, it stays with copying, and the pill says so.
+
+The signs (`core/signs.rs`) are written with `SendInput` as letters and not pasted, so what is on the clipboard stays there. Only where no keys can be sent they
+are copied. Their names are in that file, in two languages at once, as a search should find them by either.
 
 A picture counts as a screenshot if it comes from a program that takes them, or right after the keys for one. It then flies from
 the pointer to its place in the pill. While the editor of the Snipping Tool is in front, each stroke copies the picture again;

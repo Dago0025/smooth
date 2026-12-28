@@ -23,6 +23,7 @@ pub mod quickadd;
 pub mod release;
 pub mod removal;
 pub mod search;
+pub mod signs;
 pub mod slides;
 pub mod startup;
 pub mod stash;
