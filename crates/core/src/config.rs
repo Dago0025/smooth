@@ -51,6 +51,14 @@ choice!(
 );
 choice!(Glass { Live, Wallpaper, Solid });
 choice!(Theme { Dark, Light, Auto });
+choice!(
+    /// The islands of the bar: with ends like a pill, or with corners that are only softened.
+    Corners { Round, Soft }
+);
+choice!(
+    /// How dark the shadow below the glass is.
+    Shade { Soft, Off, Strong }
+);
 choice!(MotionStyle { Springy, Calm });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
 choice!(Clock { Auto, H24, H12 });
@@ -65,6 +73,16 @@ impl Size {
             Size::Normal => 1.0,
             Size::Large => 1.14,
             Size::Larger => 1.3,
+        }
+    }
+}
+
+impl Shade {
+    pub fn factor(self) -> f32 {
+        match self {
+            Shade::Off => 0.0,
+            Shade::Soft => 0.4,
+            Shade::Strong => 1.0,
         }
     }
 }
@@ -176,6 +194,8 @@ pub struct Look {
     /// `#rrggbb`; empty follows the wallpaper.
     pub accent: String,
     pub font: String,
+    pub corners: Corners,
+    pub shadow: Shade,
     pub style: MotionStyle,
     pub speed: MotionSpeed,
     pub marquee: bool,
@@ -361,6 +381,8 @@ impl Default for Look {
             tint: 0.62,
             accent: String::new(),
             font: String::new(),
+            corners: Corners::Round,
+            shadow: Shade::Soft,
             style: MotionStyle::Springy,
             speed: MotionSpeed::Normal,
             marquee: true,
