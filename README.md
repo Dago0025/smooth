@@ -31,10 +31,11 @@ light up from the point of the click, islands rise to meet the pointer. There is
 three speeds.
 
 **The pill** in the middle shows what matters now: the music with a live sound wave, a running timer, the next event, a
-notification, a volume change, a microphone or camera in use, a login code to copy. Click it and it becomes the home panel:
+notification, a volume change, a microphone or camera in use, a login code to copy. With nothing urgent it tells the next event of today, how many tasks are
+open, or what sort of thing you copied last. A click then opens what you copied; files dropped on the pill go there too, ready to be dragged
+out again into any program. The clock opens the home panel:
 
 - player with seeking, timer and focus mode;
-- stash: the last things you copied, and files you dropped on the pill, ready to be dragged out again into any program;
 - to-do list, notifications, calendar. “Dentist at 3 pm tomorrow” is enough to add an event.
 
 **Google Calendar** can be connected with one or several accounts: every calendar in its colour, new events straight into the one you

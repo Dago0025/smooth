@@ -225,12 +225,26 @@ goes, and a screenshot that nobody took flies back into the pill.
 3. If both die, the next start (or `smooth --restore`) finds the file.
 4. If Explorer restarts, it broadcasts `TaskbarCreated`. The new taskbar is hidden again.
 
+Right after signing in there may be no taskbar yet. Then nothing is written down, as nobody could say how it was, and the taskbar is hidden once it appears.
+Our own host for the tray icons waits for that too, so that Explorer does not find a stranger with its name while it starts.
+
 Whoever asks Explorer for something waits for its answer. That is what the thread `taskbar` is for: the interface only ever leaves a
 request there and goes on, even if Explorer never answers. On the way out it waits two seconds, and leaves the rest to the guard.
 
 The bar reserves its strip as an ordinary app bar, so maximised windows end above it. A bar that hides by itself reserves nothing.
 When our tray host forwards an app bar message to Explorer, it re-allocates the shared `APPBARDATA` block for Explorer's process and
 copies Explorer's updated rectangle back, so in-process, elevated, and third-party app bars work without spawning helper processes.
+
+## Starting with Windows
+
+Explorer lets the programs under `Run` in the registry wait, until the computer is idle and one after the other. So Smooth has a task of its own that runs when
+the user signs in (`core/startup.rs` writes it, `platform/startup.rs` hands it over). That needs no administrator. If it is not allowed, the entry under
+`Run` is used after all, and an entry from an earlier version is exchanged for the task (`install::hurry`).
+
+While a task runs, *End* takes along all it has started: the bar, the guard, and every program opened from Start. So the task runs `smooth --start`,
+which starts the bar and ends. The task is over then, and there is nothing left to end. The priority is set, because tasks get a low one, which everything started from Start would inherit.
+
+That early, services of Windows may not answer yet. The threads for sound, media and notifications ask again for a minute (`util::patiently`).
 
 ## Hiding
 

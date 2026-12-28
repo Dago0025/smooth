@@ -308,10 +308,15 @@ fn rows(l: &mut List, p: Page) {
             }
         }
         Page::Home => {
-            l.section(tr("What the pill opens"));
+            let clips = cfg.bar.pill_clips;
+            l.section(tr("Pill"));
+            l.toggle(tr("Opens what you copied"), tr("At rest; the clock opens the home panel"), clips, |c| c.bar.pill_clips ^= true);
+            l.section(tr("Home panel"));
             l.toggle(tr("Music"), "", cfg.home.media, |c| c.home.media ^= true);
             l.toggle(tr("Timer and focus"), "", cfg.home.timer, |c| c.home.timer ^= true);
-            l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);
+            if !clips {
+                l.toggle(tr("Stash"), tr("Remembers what you copied"), cfg.home.stash, |c| c.home.stash ^= true);
+            }
             l.toggle(tr("To do"), "", cfg.home.todo, |c| c.home.todo ^= true);
             l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
             l.toggle(tr("Chats apart"), "WhatsApp, Telegram, Google Chat, Google Meet", cfg.home.chats, |c| c.home.chats ^= true);

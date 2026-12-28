@@ -269,7 +269,6 @@ impl App {
         st.screen = store::load(&file("screen.json"));
         st.battery = power::battery();
         st.claude_ready = crate::install::claude_ready();
-        st.autostart = crate::install::autostart();
         let to = Services {
             audio: audio::start(link.post(Msg::Sound)),
             media: media::start(link.post(Msg::Track), link.post(Msg::Players)),
@@ -361,6 +360,9 @@ impl App {
         a.refresh_apps();
         a.wallpaper();
         a.power();
+        if !run.trial && !run.hands_off {
+            util::thread("startup", crate::install::hurry);
+        }
         let now = Instant::now();
         for t in [Tick::Minute, Tick::Weather, Tick::Calendars, Tick::Google, Tick::Github, Tick::Limits, Tick::Agents, Tick::Look] {
             a.at(t, now);
@@ -633,7 +635,10 @@ impl App {
                 self.look_around();
                 self.after(Tick::Look, 2000);
             }
-            Tick::Cover => taskbar::cover_again(),
+            Tick::Cover => {
+                taskbar::cover_again();
+                self.host_tray();
+            }
             Tick::Tip => self.show_tip(),
             Tick::Unhover => {
                 if self.soft {
@@ -1121,6 +1126,13 @@ impl App {
                 self.apps_changed(2000);
                 self.say(&tr("{} is uninstalled").replace("{}", &name), "");
             }
+            Msg::Autostart(on, wrong) => {
+                st.autostart = on;
+                self.dirty |= topic::VIEW;
+                if let Some(w) = wrong {
+                    self.say(tr("That did not work"), &w);
+                }
+            }
             Msg::Pins(v) => {
                 st.taskbar_pins = v.iter().map(|p| p.id.clone()).collect();
                 st.shortcuts = v;
@@ -1342,12 +1354,11 @@ impl App {
         self.grab = crate::input::Grab::None;
         self.gfx.recover();
         if self.build().is_ok() {
-            if self.failed >= GIVE_BACK {
+            if std::mem::take(&mut self.failed) >= GIVE_BACK {
                 self.take_over();
             } else {
                 self.reserve();
             }
-            self.failed = 0;
         } else {
             self.after(Tick::Display, 2000);
             self.failed += 1;
@@ -1401,13 +1412,20 @@ impl App {
             self.after(Tick::Cover, 500);
             // Better before there is a tray host of ours in between, but not at any price.
             taskbar::finish(Duration::from_millis(300));
-            tray::start(self.link.post(Msg::Tray));
+            self.host_tray();
         } else if on {
             tray::stop();
             taskbar::give_back(Duration::ZERO);
             self.st.tray.clear();
         }
         self.reserve();
+    }
+    /// Have the icons sent to us. Not before Explorer has a taskbar: right after signing in it should find itself alone.
+    /// `Tick::Cover` comes back to it once there is one.
+    fn host_tray(&self) {
+        if self.st.cfg.general.replace_taskbar && !self.run.trial && self.failed < GIVE_BACK && taskbar::there() {
+            tray::start(self.link.post(Msg::Tray));
+        }
     }
     /// Keep maximised windows off the bar, or keep an eye on whether they reach it.
     fn reserve(&mut self) {
@@ -1898,7 +1916,7 @@ impl App {
                 for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
                     self.st.drafts.insert(f, TextBox::new(t));
                 }
-                self.st.autostart = crate::install::autostart();
+                jobs::autostart(&self.link, None);
                 self.st.claude_ready = crate::install::claude_ready();
             }
             _ => {}

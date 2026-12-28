@@ -19,6 +19,7 @@ pub mod page;
 pub mod power;
 pub mod privacy;
 pub mod sqlite;
+pub mod startup;
 pub mod stats;
 pub mod taskbar;
 pub mod tray;

@@ -125,26 +125,48 @@ pub fn finish(time: Duration) -> bool {
 
 /// It is being given back, so nobody may hide it again.
 static RETURNED: AtomicBool = AtomicBool::new(false);
+/// It should be hidden, whether it is there yet or not. Right after signing in we may be faster than Explorer.
+static WANTED: AtomicBool = AtomicBool::new(false);
 
 pub fn hidden() -> bool {
     note().exists()
 }
+/// Is there one at all?
+pub fn there() -> bool {
+    !explorer_bars().is_empty()
+}
 pub fn hide() {
     ask(|| {
-        let state = (!hidden()).then(|| unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(HWND::default())) } as u32);
-        if state.is_some_and(|s| smooth_core::store::write_atomic(&note(), s.to_string().as_bytes()).is_err()) {
-            return;
-        }
         RETURNED.store(false, SeqCst);
-        // Out of sight first: that needs no answer.
-        cover();
-        set_state(ABS_AUTOHIDE);
-        cover();
+        WANTED.store(true, SeqCst);
+        take();
     });
+}
+/// Only on the thread that asks Explorer.
+fn take() {
+    // Without a taskbar nobody could say how it was, and a wrong note would change it for good.
+    if !WANTED.load(SeqCst) || RETURNED.load(SeqCst) || !there() {
+        return;
+    }
+    let state = (!hidden()).then(|| unsafe { SHAppBarMessage(ABM_GETSTATE, &mut data(HWND::default())) } as u32);
+    if state.is_some_and(|s| smooth_core::store::write_atomic(&note(), s.to_string().as_bytes()).is_err()) {
+        return;
+    }
+    // Out of sight first: that needs no answer.
+    cover();
+    set_state(ABS_AUTOHIDE);
+    cover();
 }
 /// Hide what Explorer has shown again.
 pub fn cover() {
-    if RETURNED.load(SeqCst) || !hidden() {
+    if RETURNED.load(SeqCst) {
+        return;
+    }
+    if !hidden() {
+        // It has just appeared for the first time.
+        if WANTED.load(SeqCst) {
+            ask(take);
+        }
         return;
     }
     for h in explorer_bars() {
@@ -159,12 +181,7 @@ pub fn cover() {
 /// After Explorer restarted: its new taskbar knows nothing of the old one.
 pub fn cover_again() {
     cover();
-    ask(|| {
-        if !RETURNED.load(SeqCst) && hidden() {
-            set_state(ABS_AUTOHIDE);
-            cover();
-        }
-    });
+    ask(take);
 }
 /// Put everything back, without waiting for Explorer longer than that. The guard does what is not done by then.
 pub fn give_back(time: Duration) {
@@ -175,6 +192,7 @@ pub fn give_back(time: Duration) {
 }
 /// Put everything back. Safe to call at any time, from any process, but it waits for Explorer.
 pub fn restore() {
+    WANTED.store(false, SeqCst);
     let Ok(t) = std::fs::read_to_string(note()) else { return };
     let bars = explorer_bars();
     if bars.is_empty() {
