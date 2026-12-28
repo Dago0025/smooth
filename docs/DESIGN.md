@@ -44,6 +44,10 @@ A `Glass` is a backdrop, a tint, a rim, a shadow and content. All of them are ti
 set**: x, y, width, height, corner radius. The springs run on those numbers. The parts cannot drift apart while the shape
 changes, because none of them has a size of its own.
 
+The islands have ends like a pill, or corners of 12 (`look.corners`); `views::radius` decides, and what is lit inside an island is never rounder than it.
+The shadow is one small picture stretched as a nine-grid, so its corner has to be about that of what stands on it: the islands have a style of their own,
+the panels another. How dark it is comes from `look.shadow`.
+
 Three backdrops: *live* (blurred windows behind, from the host backdrop brush), *wallpaper* (a blurred picture painted once, the
 cheapest that still looks like glass) and *solid* (also used when Windows is told to show no transparency).
 
