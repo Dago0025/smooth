@@ -315,6 +315,7 @@ Like a pill = A pillola
 Softened corners = Angoli stondati
 Scheduled shutdown = Arresto programmato
 At {}, or in 45 min… = Alle {}, o tra 45 min…
+That is not a time = Questo non è un orario
 Shut down later… = Arresta più tardi…
 Off at {} = Arresto alle {}
 Shutting down = Arresto tra

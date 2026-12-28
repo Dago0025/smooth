@@ -139,6 +139,7 @@ Like a pill = Jak pigułka
 Softened corners = Zaokrąglone rogi
 Scheduled shutdown = Zaplanowane zamknięcie
 At {}, or in 45 min… = O {} albo za 45 min…
+That is not a time = To nie jest godzina
 Shut down later… = Zamknij później…
 Off at {} = Zamknięcie o {}
 Shutting down = Zamykanie za

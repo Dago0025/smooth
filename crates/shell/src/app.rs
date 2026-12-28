@@ -1908,6 +1908,9 @@ impl App {
                         self.forget_password();
                         self.after(Tick::Rescan, 0);
                     }
+                    Quick::Power => {
+                        self.st.drafts.remove(&Field::Off);
+                    }
                     Quick::Main => {
                         let _ = self.to.net.send(net::Cmd::Refresh);
                     }

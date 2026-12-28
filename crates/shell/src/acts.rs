@@ -688,6 +688,9 @@ impl App {
                     clear(self);
                     self.set_field(None);
                     self.plan_off(Some(Plan::new(at, now)));
+                } else if !text.is_empty() {
+                    let hint = tr("At {}, or in 45 min…").replace("{}", &self.st.clock(23 * 60 + 30));
+                    self.say(tr("That is not a time"), &hint);
                 }
             }
             Field::WifiPassword => {
