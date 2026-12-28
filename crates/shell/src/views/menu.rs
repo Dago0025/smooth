@@ -153,6 +153,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             None,
             i(g::RESTART, tr("Restart"), Act::Session(Session::Restart)),
             i(g::POWER, tr("Shut down"), Act::Session(Session::ShutDown)),
+            i(g::TIMER, tr("Shut down later…"), Act::Open(What::Quick(Quick::Power))),
         ],
         Menu::Tray(pid, key) => {
             let (glyph, label) = if st.cfg.bar.tray_pins.contains(key) { (g::UNPIN, tr("Unpin from the bar")) } else { (g::PIN, tr("Pin to the bar")) };

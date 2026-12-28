@@ -68,7 +68,8 @@ this pace. The numbers come from what other programs keep on your computer: [T3 
 permission, and a click opens that thread. Off until you switch it on under *Notifications*.
 
 **Quick settings** hold Wi-Fi, Bluetooth, sound output, a volume for every app, brightness (external monitors too), power
-mode, colour picker, night light, and the icons other programs keep in the notification area.
+mode, colour picker, night light, and the icons other programs keep in the notification area. *Power* can also shut the computer down
+at a time: “23:30”, or “45 min”. The last minute is counted in the pill, where it can still be called off.
 
 ![Light theme: weather, home panel and Start](docs/images/light.jpg)
 

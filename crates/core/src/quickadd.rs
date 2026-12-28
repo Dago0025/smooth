@@ -323,6 +323,27 @@ fn length(say: Say, text: &str) -> Option<i64> {
     (total > 0 && total <= DAY_MAX).then_some(total)
 }
 const DAY_MAX: i64 = 86_400;
+/// `23:30`, `at 11 pm`, `alle 23`, or how long from now: `45`, `in 1h 30m` → that moment, the next time the clock shows it.
+pub fn moment(text: &str, now: i64) -> Option<i64> {
+    let text = narrow(text.trim()).to_lowercase();
+    let low: Vec<String> = text.split_whitespace().map(String::from).collect();
+    let say = words();
+    let clock = |from: usize, bare: bool| {
+        let rest = &low[from..];
+        let whole = time_at(&say, low.get(from..)?, 0).filter(|t| t.1 == rest.len()).map(|t| t.0);
+        let hour = || rest.first().filter(|_| bare && rest.len() == 1)?.parse::<i64>().ok().filter(|h| (0..24).contains(h)).map(|h| h * 60);
+        let today = Date::of(now).at(whole.or_else(hour)?);
+        Some(if today > now { today } else { Date::of(now).add(1).at(crate::date::minutes(today)) })
+    };
+    if let Some(n) = phrase(&say, |w| &w.at, &low, 0) {
+        return clock(n, true);
+    }
+    if text.contains(':') {
+        return clock(0, false);
+    }
+    let long = ["in ", "tra ", "fra ", "za "].iter().find_map(|p| text.strip_prefix(p)).unwrap_or(&text);
+    length(&say, long).map(|s| now + s).or_else(|| clock(0, false))
+}
 
 #[cfg(test)]
 mod tests {
@@ -353,6 +374,21 @@ mod tests {
         assert_eq!(p("Buy 2 tickets"), Some(("Buy 2 tickets".into(), t, None)));
         assert_eq!(p("15:00"), None);
         assert_eq!(p("  "), None);
+    }
+    #[test]
+    fn a_moment_is_on_the_clock_or_from_now() {
+        let d = Date::new(2026, 12, 28);
+        let now = d.at(22 * 60) + 40;
+        let p = |s: &str| moment(s, now);
+        for s in ["23:30", "23.30", "at 23:30", "11:30 pm", "at 11:30 pm"] {
+            assert_eq!(p(s), Some(d.at(23 * 60 + 30)), "{s}");
+        }
+        assert_eq!((p("at 23"), p("at 7")), (Some(d.at(23 * 60)), Some(d.add(1).at(7 * 60))));
+        assert_eq!((p("7:15"), p("22:00")), (Some(d.add(1).at(7 * 60 + 15)), Some(d.add(1).at(22 * 60))), "tomorrow");
+        assert_eq!((p("45"), p("in 45 min"), p("1h 30m"), p("in 2h")), (Some(now + 2700), Some(now + 2700), Some(now + 5400), Some(now + 7200)));
+        for s in ["", "at", "at 25", "25:00", "soon", "23:30 or so", "0"] {
+            assert_eq!(p(s), None, "{s}");
+        }
     }
     #[test]
     fn a_price_is_not_a_time() {

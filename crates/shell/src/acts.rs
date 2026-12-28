@@ -9,6 +9,7 @@ use smooth_core::config::Folder;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
+use smooth_core::shutdown::Plan;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::{quickadd, Rect};
@@ -225,6 +226,16 @@ impl App {
                 self.cancel(Tick::Second);
                 self.dirty |= topic::TIMER;
             }
+
+            Act::OffIn(secs) => {
+                let now = util::local_now();
+                self.plan_off(Some(Plan::new(now + secs, now)));
+            }
+            Act::OffLater(secs) => {
+                let now = util::local_now();
+                self.plan_off(self.st.off.map(|p| p.later(secs, now)));
+            }
+            Act::OffNever => self.plan_off(None),
 
             Act::Tab(t) => {
                 self.set_field(None);
@@ -669,6 +680,14 @@ impl App {
                     clear(self);
                     self.set_field(None);
                     self.timer(s, false);
+                }
+            }
+            Field::Off => {
+                let now = util::local_now();
+                if let Some(at) = quickadd::moment(&text, now) {
+                    clear(self);
+                    self.set_field(None);
+                    self.plan_off(Some(Plan::new(at, now)));
                 }
             }
             Field::WifiPassword => {

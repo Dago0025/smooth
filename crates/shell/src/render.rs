@@ -282,7 +282,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Quick(Quick::Main)
         }
         "sound" => What::Quick(Quick::Sound),
-        "power" => What::Quick(Quick::Power),
+        "power" | "power-off" => {
+            if name == "power-off" {
+                let now = os::util::local_now();
+                st.off = Some(smooth_core::shutdown::Plan::new(now + 4320, now));
+            }
+            What::Quick(Quick::Power)
+        }
         "weather" => What::Weather,
         "menu" => What::Menu(Menu::App("Notes".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
@@ -306,6 +312,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
                     "code" => {}
                     "volume" => st.volume_until = Some(soon),
+                    "off" => st.off = Some(smooth_core::shutdown::Plan { at: 0, told: true, last: Some(42) }),
                     "timer" => st.timer = Some(Timer { total: 1500, ends: Instant::now() + Duration::from_secs(1112), paused: None, focus: true }),
                     _ => {}
                 }

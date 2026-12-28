@@ -15,6 +15,7 @@ use smooth_core::config::{Agents, Config, DiskShows, Edge, Glass, Hide, Island, 
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::release::{Memory, News, Version};
+use smooth_core::shutdown::{Plan, Step};
 use smooth_core::stash::StashKind;
 use smooth_core::store::{self, KeptTimer};
 use smooth_core::tray_menu::{self, Foreground, MenuFocus};
@@ -61,6 +62,8 @@ pub enum Tick {
     Haul,
     /// Icons of what is being started hop again.
     Hop,
+    /// What has come of the plan to switch the computer off?
+    Off,
     Switcher,
     Apps,
     Files,
@@ -570,6 +573,10 @@ impl App {
                     self.later(Tick::Calendars, 0);
                 }
                 self.dirty |= topic::CLOCK | topic::AGENDA;
+                if self.st.off.is_some() {
+                    // It says how long it is until then.
+                    self.dirty |= topic::POWER;
+                }
                 self.power();
                 self.screen_time();
                 self.after(Tick::Minute, (60 - self.st.now.rem_euclid(60)) as u64 * 1000 + 20);
@@ -580,6 +587,7 @@ impl App {
                 }
                 self.dirty |= topic::TIMER | if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
             }
+            Tick::Off => self.off_step(),
             Tick::Stats => {
                 let widget = match self.shown.panel.as_ref().map(|p| &p.what) {
                     Some(What::Widget(i)) => Some(*i),
@@ -828,6 +836,8 @@ impl App {
             }
             Ev::Display => self.after(Tick::Display, 400),
             Ev::Resumed => {
+                // Whether it is late now has to be known before anything happens.
+                self.off_step();
                 self.after(Tick::Display, 800);
                 self.after(Tick::Minute, 0);
                 for t in [Tick::Weather, Tick::Calendars, Tick::Google, Tick::Tasks, Tick::Github] {
@@ -866,6 +876,8 @@ impl App {
             Ev::Ending => {
                 self.screen_time();
                 self.save();
+                // It was a plan for this evening, not for the next start.
+                let _ = std::fs::remove_file(file("shutdown.json"));
             }
             Ev::Call(Call::Quit) => self.quit(),
             Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
@@ -1716,14 +1728,15 @@ impl App {
             }
         }
     }
-    /// Has the pill something to say that is worth coming out for? Over a video only the volume is.
+    /// Has the pill something to say that is worth coming out for? Over a video only the volume is,
+    /// and that the computer is about to be switched off.
     fn news(&self, full: bool) -> bool {
         let (st, now) = (&self.st, Instant::now());
         let secs = Duration::from_secs(st.cfg.alerts.seconds as u64);
         // A code is offered for longer than anyone wants the pill in the way.
         let code = st.code.as_ref().is_some_and(|c| c.until > now && (c.copied || c.until - now + secs > CODE));
         let shot = st.shot.is_some_and(|s| s.until > now);
-        st.volume_until.is_some_and(|t| t > now) || !full && (shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
+        st.volume_until.is_some_and(|t| t > now) || st.off.is_some_and(|o| o.last.is_some()) || !full && (shot || st.toast.as_ref().is_some_and(|t| t.until > now) || code)
     }
     /// Where the pointer is on the desktop. Automatic checks only pretend to have one.
     pub fn pointer(&self) -> (i32, i32) {
@@ -2186,6 +2199,66 @@ impl App {
             (t.note.app, t.note.aumid, t.to) = ("T3 Code".into(), app, To::Thread(a.id));
         }
     }
+    // Switching off at a time.
+
+    /// The plan to switch the computer off, or that there is none any more.
+    pub fn plan_off(&mut self, plan: Option<Plan>) {
+        self.st.off = plan;
+        self.cancel(Tick::Off);
+        // A computer that goes to sleep before that would still be on in the morning.
+        power::stay_awake(plan.is_some());
+        let kept = file("shutdown.json");
+        match plan {
+            Some(p) => {
+                let _ = store::save(&kept, &p.at);
+                self.off_step();
+            }
+            None => {
+                let _ = std::fs::remove_file(kept);
+            }
+        }
+        self.dirty |= topic::POWER | topic::TIMER;
+    }
+    fn off_step(&mut self) {
+        let Some(mut p) = self.st.off else { return };
+        let beep = || unsafe {
+            let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(MB_ICONASTERISK);
+        };
+        match p.step(util::local_now()) {
+            Step::Wait(secs) => {
+                p.last = None;
+                self.later(Tick::Off, secs.max(1) as u64 * 1000);
+            }
+            Step::Tell => {
+                p.told = true;
+                beep();
+                self.say(tr("The computer shuts down in 5 minutes"), tr("Save what is open, or change it under Power"));
+                self.later(Tick::Off, 1000);
+            }
+            Step::Count(left) => {
+                if p.last.is_none() {
+                    beep();
+                    crate::uia::announce(self, tr("The computer is about to shut down"));
+                }
+                p.last = Some(left);
+                self.later(Tick::Off, 1000);
+            }
+            Step::Now => {
+                self.plan_off(None);
+                self.close(false);
+                self.save();
+                return util::session::shut_down_alone();
+            }
+            Step::Missed => {
+                let at = self.st.clock(smooth_core::date::minutes(p.at));
+                self.plan_off(None);
+                return self.say(tr("The computer was not shut down"), &tr("It was asleep at {}").replace("{}", &at));
+            }
+        }
+        self.st.off = Some(p);
+        self.dirty |= topic::TIMER | topic::POWER;
+    }
+
     // New versions.
 
     /// The first moments of this copy. If it is an update, or one that had to be taken back, that is worth a word.
@@ -2198,6 +2271,11 @@ impl App {
                 let left = Duration::from_millis(ms as u64);
                 self.st.timer = Some(Timer { total: t.total, ends: Instant::now() + left, paused: t.paused.then_some(left), focus: t.focus });
             }
+        }
+        let kept = file("shutdown.json");
+        if kept.exists() {
+            let (at, now): (i64, i64) = (store::load(&kept), util::local_now());
+            self.plan_off((at > now + 60).then(|| Plan::new(at, now)));
         }
         let was = self.memory.clone();
         let own = Version::own();

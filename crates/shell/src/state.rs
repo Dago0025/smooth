@@ -110,6 +110,8 @@ pub enum Field {
     Todo,
     Agenda,
     Timer,
+    /// When to switch the computer off.
+    Off,
     WifiPassword,
     Town,
     Github,
@@ -202,6 +204,10 @@ pub enum Act {
     Focus,
     TimerPause,
     TimerStop,
+    /// Switch the computer off in so many seconds, or so many later than planned.
+    OffIn(i64),
+    OffLater(i64),
+    OffNever,
     Tab(Tab),
     /// The home panel with the messages from chats.
     Chats,
@@ -376,6 +382,8 @@ pub enum Pill {
     /// Agents that wait or work, when there is nothing else to tell.
     Agents,
     Volume,
+    /// The computer is about to be switched off: so many seconds.
+    Off(i64),
     Toast,
     Shot,
     Code,
@@ -511,6 +519,8 @@ pub struct State {
     pub wallpapers: Vec<String>,
     pub recent: Vec<(String, String)>,
     pub timer: Option<Timer>,
+    /// The computer is to be switched off.
+    pub off: Option<smooth_core::shutdown::Plan>,
 
     // The interface itself.
     pub tab: Tab,
@@ -608,6 +618,7 @@ impl State {
             wallpapers: vec![],
             recent: vec![],
             timer: None,
+            off: None,
             tab: Tab::Stash,
             day: Date::of(now),
             month: false,
@@ -761,6 +772,8 @@ impl State {
         let shot = self.shot.map(|s| s.until).filter(|t| *t > now);
         if self.volume_until.is_some_and(|t| t > now) {
             Pill::Volume
+        } else if let Some(left) = self.off.and_then(|o| o.last) {
+            Pill::Off(left)
         } else if shot.is_some() && shot > toast {
             // Of these two whichever came last.
             Pill::Shot

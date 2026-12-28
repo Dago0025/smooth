@@ -33,6 +33,12 @@ pub fn battery() -> Option<Battery> {
     })
 }
 
+/// While this is on, the computer does not go to sleep because nobody touches it; the screen still does. It belongs to the
+/// thread that asks.
+pub fn stay_awake(on: bool) {
+    unsafe { SetThreadExecutionState(if on { ES_CONTINUOUS | ES_SYSTEM_REQUIRED } else { ES_CONTINUOUS }) };
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Efficiency,

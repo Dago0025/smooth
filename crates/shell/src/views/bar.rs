@@ -142,6 +142,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                 [a] => (format!("{}: {}", a.title, doing(a.phase)), Act::Agent(a.id.clone())),
                 _ => ("T3 Code".into(), st.t3().map_or(Act::Toggle(What::Home), |a| Act::App(a.id.clone()))),
             },
+            Pill::Off(_) => (tr("Scheduled shutdown").into(), Act::Open(What::Quick(Quick::Power))),
             Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
             Pill::Code => (format!("{}: {}", tr("Copy"), st.code.as_ref()?.digits), Act::CopyCode),
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
@@ -749,6 +750,23 @@ fn says(f: &mut Flow, st: &State) {
                 ui.icon_button(r, gl, l, Act::TimerPause);
             });
             f.gap(8.0);
+        }
+        Pill::Off(left) => {
+            f.gap(17.0);
+            f.icon(g::POWER, 16.0, c.warn);
+            f.gap(10.0);
+            f.text(tr("Shutting down"), 13.0, 600, c.text);
+            f.gap(8.0);
+            f.sized(&countdown(left), &countdown(59), 15.0, 600, c.warn);
+            f.gap(14.0);
+            for (label, kind, act) in [("+15 min".to_string(), Kind::Normal, Act::OffLater(900)), (tr("Cancel").to_string(), Kind::Primary, Act::OffNever)] {
+                let w = f.sh.measure(&label, 13.0, 600, None).0.ceil() + 28.0;
+                f.add(w, |ui, r| {
+                    ui.button(r.center(w, 30.0), None, &label, kind, act);
+                });
+                f.gap(7.0);
+            }
+            f.gap(2.0);
         }
         Pill::Toast => {
             let Some(Toast { note: n, .. }) = &st.toast else { return };

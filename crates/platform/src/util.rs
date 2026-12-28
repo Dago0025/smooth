@@ -426,6 +426,13 @@ pub mod session {
             let _ = ExitWindowsEx(EWX_POWEROFF | EWX_HYBRID_SHUTDOWN, SHTDN_REASON_FLAG_PLANNED);
         }
     }
+    /// The same when nobody may be there. What hangs is ended; what has something unsaved can still hold it up.
+    pub fn shut_down_alone() {
+        let _ = allow();
+        unsafe {
+            let _ = ExitWindowsEx(EWX_POWEROFF | EWX_HYBRID_SHUTDOWN | EWX_FORCEIFHUNG, SHTDN_REASON_FLAG_PLANNED);
+        }
+    }
 }
 
 /// Hand memory that was freed, but kept at hand by the heaps, back to the system.
