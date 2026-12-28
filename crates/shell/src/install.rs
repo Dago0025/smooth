@@ -41,7 +41,7 @@ fn run_entry() -> Option<String> {
 }
 /// These ask a service of Windows, so not from the thread of the interface.
 pub fn autostart() -> bool {
-    run_entry().is_some() || startup::program().is_some()
+    run_entry().is_some() || startup::on()
 }
 pub fn set_autostart(on: bool) -> Done {
     starts(on.then(exe).as_deref())

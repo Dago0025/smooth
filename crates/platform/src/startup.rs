@@ -23,18 +23,9 @@ fn name() -> BSTR {
     BSTR::from(smooth_core::startup::name(&std::env::var("USERNAME").unwrap_or_default()))
 }
 
-/// The program the task starts, if there is one and it is switched on.
-pub fn program() -> Option<String> {
-    unsafe {
-        let t = folder().ok()?.GetTask(&name()).ok()?;
-        if !t.Enabled().ok()?.as_bool() {
-            return None;
-        }
-        let a: IExecAction = t.Definition().ok()?.Actions().ok()?.get_Item(1).ok()?.cast().ok()?;
-        let mut path = BSTR::new();
-        a.Path(&mut path).ok()?;
-        Some(path.to_string())
-    }
+/// Is there a task, and is it switched on?
+pub fn on() -> bool {
+    unsafe { folder().and_then(|f| f.GetTask(&name())).and_then(|t| t.Enabled()) }.is_ok_and(|e| e.as_bool())
 }
 /// Start `program` with `argument` whenever this user signs in, instead of whatever the task did before.
 pub fn add(program: &str, argument: &str) -> Result<()> {

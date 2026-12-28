@@ -114,12 +114,8 @@ fn main() {
             }
             "tidy" => util::give_back(),
             // Leaves what is there alone.
-            "startup" => match startup::program() {
-                Some(p) => println!("starts {p}"),
-                None => {
-                    println!("add {:?}, starts {:?}, remove {:?}, starts {:?}", startup::add(r"C:\Windows\System32\whoami.exe", "/user"), startup::program(), startup::remove(), startup::program())
-                }
-            },
+            "startup" if startup::on() => println!("on"),
+            "startup" => println!("add {:?}, on {}, remove {:?}, on {}", startup::add(r"C:\Windows\System32\whoami.exe", "/user"), startup::on(), startup::remove(), startup::on()),
             // Time to look at the process from outside.
             "pause" => wait(4000),
             "tray" => {
