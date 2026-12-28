@@ -10,7 +10,7 @@ those who use Smooth: what they will notice, in plain words.
 - With nothing urgent to say, the pill no longer only says hello. It shows the next event of today, or how many tasks are open and overdue, or what sort of
   thing you copied last. What is in a copied text is never shown there, as others may see your screen.
 - At rest, a click on the pill opens the clipboard, the same list as Win+V, and files dropped on the pill go there. The clock opens the home panel, which no
-  longer has a second, smaller list of the same things. If you liked it better before: Settings, Home, *Opens what you copied*.
+  longer has a second, smaller list of the same things. If you liked it better before: Settings, *Home panel*, *Opens what you copied*.
 
 ### Changed
 
