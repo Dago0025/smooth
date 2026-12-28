@@ -3,7 +3,8 @@
 //! other keys it can use, and the keyboard hook of the bar sends it those.
 //!
 //! It is laid out like Quick Look of Arke, so that looking into a file is the same in both: a strip with the name, a
-//! stage, and a strip with the keys and the place among the other files. The window keeps its size from file to file.
+//! stage, and a strip with the keys and the place among the other files. The window is as large as what is in it needs,
+//! unless the user has dragged an edge.
 //!
 //! Slow work happens on other threads; each answer carries the number of the question, and late ones are dropped.
 use crate::deck;
@@ -14,7 +15,7 @@ use smooth_core::config::{Config, FileManager, Theme};
 use smooth_core::date::Date;
 use smooth_core::dds;
 use smooth_core::i18n::{self, long_date, plural, tr};
-use smooth_core::look::{self as rules, card, clock, decode, extension, file_name, is_text, kind, same, svg_size, unchord, Ask, Habits, Kind, Zoom};
+use smooth_core::look::{self as rules, clock, decode, extension, file_name, is_text, kind, same, svg_size, unchord, Ask, Habits, Kind, Zoom};
 use smooth_core::mail::{self, Mail};
 use smooth_core::markdown;
 use smooth_core::slides::{self, Deck};
@@ -31,7 +32,7 @@ use smooth_platform::{apps, image};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicIsize, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -48,7 +49,7 @@ use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows::Win32::System::WinRT::Composition::ICompositorDesktopInterop;
 use windows::Win32::System::WinRT::*;
 use windows::Win32::UI::Controls::RichEdit::*;
-use windows::Win32::UI::Controls::{SetWindowTheme, EM_SETSEL, WM_MOUSELEAVE};
+use windows::Win32::UI::Controls::{SetWindowTheme, EM_POSFROMCHAR, EM_SETSEL, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -75,6 +76,13 @@ const PILL: f32 = 36.0;
 const CONTROLS: f32 = 96.0;
 /// The width of a text that is good to read.
 const READ: f32 = 760.0;
+/// The most of the stage for what could fill any window, such as a text or a web page.
+const ROOM: (f32, f32) = (1280.0, 868.0);
+/// A page is shown at most so many times as large as it is on paper, and no higher than this.
+const PAPER: f32 = 1.6;
+const TALL: f32 = 1100.0;
+/// A letter in the box for text without a design, and a line of it.
+const LETTERS: (f32, f32) = (7.7, 17.0);
 /// The controls of a film go away when nobody has moved for this long.
 const QUIET: Duration = Duration::from_secs(2);
 /// Files that are only passed on the way to another one are not read: not before the arrow key has rested for this long.
@@ -88,6 +96,12 @@ const DECK: usize = 400 << 20;
 /// The strip with all slides, and one of them in it.
 const STRIP: f32 = 156.0;
 const SMALL: f32 = 128.0;
+/// The same for pages, which are narrower. A window less wide than the last of these has no room for it.
+const RAIL: f32 = 132.0;
+const LEAF: f32 = 92.0;
+const NARROW: f32 = 420.0;
+/// How many small pages beyond those in view are kept, or still worth drawing.
+const AROUND: usize = 40;
 const ROWS: usize = 2000;
 /// Files of an installer.
 const PACKED: usize = 300;
@@ -326,6 +340,8 @@ fn part(h: HWND, x: i32, y: i32) -> u32 {
 enum News {
     Got(u64, Box<Answer>),
     Page(u64, usize, Option<Pixels>),
+    /// A small one, for the strip.
+    Leaf(u64, usize, Option<Pixels>),
     /// The pictures of a slide.
     Slide(u64, usize, Vec<(String, Pixels)>),
     /// Another window is in front.
@@ -511,6 +527,7 @@ enum View {
         /// The one that is shown, and how far it is scrolled if it is larger than the stage.
         page: usize,
         at: (f32, f32),
+        rail: Rail,
     },
     /// Of a folder, whose files can be looked into in turn, or of an archive.
     List {
@@ -534,6 +551,29 @@ enum View {
     /// A web page, and whether there is something to see yet.
     Web(Option<Page>, HWND, bool),
     Card(Option<Rc<Bitmap>>, &'static str),
+}
+/// The strip with all pages, small.
+#[derive(Default)]
+struct Rail {
+    /// How far it is scrolled.
+    at: f32,
+    ready: HashMap<usize, Rc<Bitmap>>,
+    asked: HashSet<usize>,
+    /// The first one in view, for the thread that draws them: others may have scrolled away.
+    eye: Arc<AtomicUsize>,
+}
+impl Rail {
+    /// How high the place for a page is, by the shape of the first one.
+    fn leaf(sizes: &[(f32, f32)]) -> f32 {
+        sizes.first().map_or(LEAF, |s| LEAF * s.1 / s.0).clamp(LEAF * 0.5, LEAF * 1.6).round()
+    }
+    /// From one to the next, with its number below it.
+    fn tall(sizes: &[(f32, f32)]) -> f32 {
+        Rail::leaf(sizes) + 20.0 + 6.0
+    }
+    fn settle(&mut self, sizes: &[(f32, f32)], h: f32) {
+        self.at = self.at.min(sizes.len() as f32 * Rail::tall(sizes) + GAP - h).max(0.0);
+    }
 }
 struct Show {
     deck: Arc<Deck>,
@@ -701,10 +741,17 @@ struct Viewer {
     wire: Wire,
     rx: Receiver<News>,
     out: bool,
-    /// The size the user has given it, and how loud it is.
+    /// How loud it is.
     habits: Habits,
     /// The user is dragging an edge.
     own: bool,
+    /// The sides that were dragged. They stay like that until the window is closed.
+    dragged: (Option<f32>, Option<f32>),
+    /// The stage that what is shown asks for, and where the middle of the window belongs.
+    stage: (f32, f32),
+    middle: Option<(i32, i32)>,
+    /// How many letters the longest line of a text without a design has.
+    letters: usize,
     place: Option<Place>,
     /// How large text and pages are.
     large: f32,
@@ -794,6 +841,10 @@ impl Viewer {
                 out: false,
                 habits: std::fs::read(habits()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(),
                 own: false,
+                dragged: (None, None),
+                stage: (640.0, 400.0),
+                middle: None,
+                letters: 0,
                 place: None,
                 large: 1.0,
                 full: None,
@@ -899,6 +950,23 @@ impl Viewer {
                 }
                 self.paint_body();
             }
+            News::Leaf(t, i, p) if t == self.turn => {
+                let View::Pages { rail, .. } = &mut self.view else { return };
+                match p {
+                    Some(p) => {
+                        rail.ready.insert(i, bitmap(p));
+                        rail.asked.remove(&i);
+                    }
+                    // It has scrolled away. If it is back by now, it is asked for again.
+                    None => {
+                        rail.asked.remove(&i);
+                        if i.abs_diff(rail.eye.load(Relaxed)) > AROUND {
+                            return;
+                        }
+                    }
+                }
+                self.paint_body();
+            }
             News::Slide(t, i, p) if t == self.turn => self.slide(i, p),
             News::Opened(t) if t == self.turn => {
                 let size = match &self.view {
@@ -907,6 +975,7 @@ impl Viewer {
                 };
                 if let Some((w, h)) = size.filter(|s| s.0 > 0 && s.1 > 0) {
                     self.more = format!("{w} × {h}");
+                    self.fit();
                 }
                 self.paint();
             }
@@ -917,6 +986,7 @@ impl Viewer {
                     _ => return,
                 };
                 self.set(View::Card(art, tr("Windows cannot play this format")));
+                self.fit();
                 self.tell_keys();
                 self.paint();
             }
@@ -1024,12 +1094,13 @@ impl Viewer {
             Got::Pages(pdf) => {
                 self.more = plural(pdf.pages as u64, "page", "pages");
                 let sizes = pdf.sizes.clone();
-                self.view = View::Pages { from: Source::Pdf(Arc::new(pdf)), sizes, ready: HashMap::new(), asked: HashSet::new(), wide: 0, page: 0, at: (0.0, 0.0) };
+                self.view = View::Pages { from: Source::Pdf(Arc::new(pdf)), sizes, ready: HashMap::new(), asked: HashSet::new(), wide: 0, page: 0, at: (0.0, 0.0), rail: Rail::default() };
             }
             Got::Comic(c, first) => {
                 self.more = plural(c.len() as u64, "page", "pages");
                 let sizes = vec![(first.w as f32, first.h as f32); c.len()];
-                self.view = View::Pages { from: Source::Comic(Arc::new(c)), sizes, ready: HashMap::from([(0, bitmap(first))]), asked: HashSet::new(), wide: 0, page: 0, at: (0.0, 0.0) };
+                self.view =
+                    View::Pages { from: Source::Comic(Arc::new(c)), sizes, ready: HashMap::from([(0, bitmap(first))]), asked: HashSet::new(), wide: 0, page: 0, at: (0.0, 0.0), rail: Rail::default() };
             }
             Got::List(items, all) => {
                 self.more = plural(all as u64, "item", "items");
@@ -1040,7 +1111,9 @@ impl Viewer {
                 if cut {
                     self.more = tr("only the beginning").into();
                 }
-                let prose = matches!(extension(&self.path).as_str(), "txt" | "log" | "srt" | "vtt" | "rst" | "tex");
+                let prose = prose(&self.path);
+                // A tab is worth about as much as these, and nobody has to read a longer line at once.
+                self.letters = t.lines().map(|l| l.chars().take(400).map(|c| if c == '\t' { 6 } else { 1 }).sum()).max().unwrap_or(0);
                 self.view = self.text_box(&t, prose, false).map_or(View::Card(None, ""), View::Text);
             }
             Got::Rich(t, cut) => {
@@ -1072,19 +1145,27 @@ impl Viewer {
             },
             Got::Guest(who) => {
                 // The window comes first; the preview may take a while.
+                self.size_for(self.usual());
                 self.paint();
                 self.appear();
                 self.guest = Some(Instant::now());
                 self.view = self.guest(&who);
             }
-            Got::Web(url) => self.view = self.web(What::File(url)),
-            Got::Mail(m) => self.view = self.web(self.letter(*m)),
+            Got::Web(url) => {
+                self.size_for(self.usual());
+                self.view = self.web(What::File(url));
+            }
+            Got::Mail(m) => {
+                self.size_for(self.usual());
+                self.view = self.web(self.letter(*m));
+            }
             Got::Card(p, why) => self.view = View::Card(p.map(bitmap), why),
         }
         // Only a film is worth the whole screen.
         if !matches!(&self.view, View::Media(m) if m.film.is_some()) {
             self.fill_screen(false);
         }
+        self.fit();
         self.paint();
         self.appear();
         self.tell_keys();
@@ -1303,12 +1384,15 @@ impl Viewer {
         }
         rect(0.0, HEAD, w, (h - HEAD - FOOT).max(1.0))
     }
-    /// The sheet of something to read, on the stage.
+    /// Whether it is something to read, on a sheet.
+    fn reads(&self) -> bool {
+        matches!(self.view, View::Text(_)) && matches!(kind(&self.path, false, &[]), Kind::Markdown | Kind::Installer)
+            || matches!(self.view, View::Text(_)) && !self.browser && kind(&self.path, false, &[]) == Kind::Mail
+    }
+    /// That sheet, on the stage.
     fn sheet(&self) -> Option<Rect> {
-        let read = matches!(self.view, View::Text(_)) && matches!(kind(&self.path, false, &[]), Kind::Markdown | Kind::Installer)
-            || matches!(self.view, View::Text(_)) && !self.browser && kind(&self.path, false, &[]) == Kind::Mail;
         let a = self.area();
-        read.then(|| rect(0.0, a.y, a.w, a.h).center((READ * self.large + 64.0).min(a.w - 2.0 * PAD), a.h - 2.0 * PAD))
+        self.reads().then(|| rect(0.0, a.y, a.w, a.h).center((READ * self.large + 64.0).min(a.w - 2.0 * PAD), a.h - 2.0 * PAD))
     }
     /// Room for a window in this one, which leaves the edges free to be dragged.
     fn inside(&self) -> Rect {
@@ -1326,19 +1410,154 @@ impl Viewer {
             let _ = SetWindowPos(h, None, self.px(a.x), self.px(a.y), self.px(a.w), self.px(a.h), SWP_NOZORDER | SWP_NOACTIVATE);
         }
     }
+    /// The screen the window is on, or will be on.
+    fn screen(&self) -> util::Monitor {
+        if self.out {
+            screen(id(HWND(unsafe { MonitorFromWindow(hwnd(self.window), MONITOR_DEFAULTTONEAREST) }.0)))
+        } else {
+            place_of(self.owner.load(Relaxed))
+        }
+    }
+    /// The largest stage there is room for.
+    fn most(&self) -> (f32, f32) {
+        let at = self.screen();
+        let (w, h) = rules::room((at.w as f32 / self.scale, at.h as f32 / self.scale));
+        (w, (h - HEAD - FOOT).max(1.0))
+    }
+    /// How large a page may be shown before it is only blown up. If the user wants a larger window, it is for a larger page.
+    fn paper(&self) -> f32 {
+        match &self.view {
+            View::Pages { from: Source::Pdf(_), .. } if self.dragged == (None, None) => PAPER,
+            _ => f32::INFINITY,
+        }
+    }
+    /// The stage for what does not say how large it is.
+    fn usual(&self) -> (f32, f32) {
+        match extension(&self.path).as_str() {
+            // Pages that stand upright, one below the other.
+            "eml" | "doc" | "docx" | "docm" | "dot" | "dotx" | "rtf" | "odt" => (920.0, ROOM.1),
+            _ => ROOM,
+        }
+    }
+    /// The stage that what is shown asks for. `None`: it is not known yet, so the window stays as it is.
+    fn wish(&self) -> Option<(f32, f32)> {
+        let most = self.most();
+        let read = (most.0.min(ROOM.0), most.1.min(ROOM.1));
+        let longest = |v: &mut Vec<&str>| {
+            v.sort_by_key(|s| std::cmp::Reverse(s.chars().count()));
+            v.iter().take(4).map(|s| self.wide(s, 13.0, 400)).fold(0.0, f32::max)
+        };
+        Some(match &self.view {
+            View::Wait => return None,
+            View::Picture { b, size, real, .. } => {
+                let shape = b.h as f32 / b.w.max(1) as f32;
+                // A drawing is as sharp at any size, and often made to be tiny.
+                let w = if size.0 >= 1e4 { real.max(640.0 / shape.max(1.0)) } else { size.0 };
+                rules::shrink((w, w * shape), most)
+            }
+            View::Pages { sizes, page, .. } => {
+                let (w, h) = sizes.get(*page).copied().unwrap_or((1.0, 1.0));
+                let (left, low) = if sizes.len() > 1 { (RAIL, LOW) } else { (0.0, PAD) };
+                let (more, high) = (left + 2.0 * PAD, most.1.min(TALL));
+                let k = ((most.0 - more) / w).min((high - PAD - low) / h).min(self.paper()) * self.large;
+                ((w * k + more).min(most.0), (h * k + PAD + low).min(high))
+            }
+            View::List { items, all, .. } => {
+                let w = longest(&mut items.iter().map(|i| i.name.as_str()).collect()) + 170.0;
+                let more = if *all > items.len() { ROW } else { 0.0 };
+                (w.clamp(520.0, 900.0), (items.len().max(4) as f32 * ROW + 2.0 * GAP + more).min(read.1))
+            }
+            View::Table { t, wide, .. } => (wide.iter().sum::<f32>() + 2.0 * GAP, ((t.rows.len() + 1) as f32 * ROW + 2.0 * GAP).min(read.1)),
+            View::Deck(s) => {
+                let left = strip(&s.deck);
+                let low = if left > 0.0 { LOW } else { PAD };
+                let (w, h) = s.deck.size;
+                let k = ((read.0 - left - 2.0 * PAD) / w).min((read.1 - PAD - low) / h).max(0.01);
+                (w * k + left + 2.0 * PAD, h * k + PAD + low)
+            }
+            View::Media(m) if m.film.is_some() => {
+                let size = m.player.PlaybackSession().and_then(|s| Ok((s.NaturalVideoWidth()? as f32, s.NaturalVideoHeight()? as f32))).unwrap_or_default();
+                match size {
+                    (w, h) if w > 0.0 && h > 0.0 => {
+                        // The controls need some room, and a small film is no worse for being larger.
+                        let k = (560.0 * self.scale / w).max(1.0) / self.scale;
+                        rules::shrink((w * k, h * k), most)
+                    }
+                    _ if self.out => return None,
+                    _ => rules::shrink((960.0, 540.0), most),
+                }
+            }
+            View::Media(_) => (460.0, 260.0 + CONTROLS + PAD),
+            View::Text(h) => self.written(*h, read),
+            View::Guest(..) | View::Web(..) => self.usual(),
+            View::Card(..) => {
+                let e = self.empty();
+                (500.0, e.3.bottom() - e.0.y + 2.0 * PAD)
+            }
+        })
+    }
+    /// The stage for a text: as wide as its lines, or as is good to read, and as high as it then is.
+    fn written(&self, h: HWND, most: (f32, f32)) -> (f32, f32) {
+        let sheet = self.reads();
+        // What is around the box: that of `sheet` and `inside`.
+        let (more, low) = if sheet { (38.0 + 2.0 * PAD, 32.0 + 2.0 * PAD) } else { (GAP + EDGE, 6.0) };
+        let bar = 22.0;
+        let lines = self.letters as f32 * LETTERS.0 * self.large + bar;
+        let wide = match () {
+            _ if sheet => READ * self.large + 64.0 - 38.0,
+            _ if prose(&self.path) => lines.min(READ * self.large),
+            _ => lines,
+        };
+        let w = (wide + more).clamp(520.0f32.min(most.0), most.0);
+        unsafe {
+            // As the box counts them, with one for the end of a line.
+            let how = GETTEXTLENGTHEX { flags: GTL_DEFAULT, codepage: 1200 };
+            let letters = SendMessageW(h, EM_GETTEXTLENGTHEX, Some(WPARAM(&how as *const _ as usize)), None).0;
+            // Looking for the end of a long one takes time, and it fills the window anyway.
+            if letters > 60_000 {
+                return (w, most.1);
+            }
+            let _ = SetWindowPos(h, None, 0, 0, self.px(w - more), self.px(most.1), SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            let mut end = POINT::default();
+            SendMessageW(h, EM_POSFROMCHAR, Some(WPARAM(&mut end as *mut _ as usize)), Some(LPARAM(letters)));
+            // The last line itself, and the bar below lines that are too long.
+            let last = LETTERS.1 * self.large + if !sheet && !prose(&self.path) && lines > w - more { bar } else { 0.0 };
+            (w, (end.y as f32 / self.scale + last + 14.0 + low).clamp(180.0, most.1))
+        }
+    }
+    /// Ask for a stage, and make the window fit it if it is there already.
+    fn size_for(&mut self, stage: (f32, f32)) {
+        self.stage = stage;
+        if self.out {
+            self.resize();
+        }
+    }
+    fn fit(&mut self) {
+        if let Some(s) = self.wish() {
+            self.size_for(s);
+        }
+    }
     /// Give the window its size, in the middle of the screen it belongs to, or around the place where it is.
     fn resize(&mut self) {
+        if self.full.is_some() {
+            return;
+        }
         unsafe {
             let me = hwnd(self.window);
-            let at = if self.out { screen(id(HWND(MonitorFromWindow(me, MONITOR_DEFAULTTONEAREST).0))) } else { place_of(self.owner.load(Relaxed)) };
-            let mut r = RECT::default();
-            let _ = GetWindowRect(me, &mut r);
-            let (cx, cy) = if self.out { ((r.left + r.right) / 2, (r.top + r.bottom) / 2) } else { (at.x + at.w / 2, at.y + at.h / 2) };
-            let (w, h) = card((at.w as f32 / self.scale, at.h as f32 / self.scale), (self.habits.w, self.habits.h));
+            let at = self.screen();
+            let (cx, cy) = *self.middle.get_or_insert((at.x + at.w / 2, at.y + at.h / 2));
+            let (w, h) = rules::card((at.w as f32 / self.scale, at.h as f32 / self.scale), (self.stage.0, self.stage.1 + HEAD + FOOT), self.dragged);
             let (w, h) = (self.px(w), self.px(h));
             let x = (cx - w / 2).clamp(at.x, (at.x + at.w - w).max(at.x));
             let y = (cy - h / 2).clamp(at.y, (at.y + at.h - h).max(at.y));
             let _ = SetWindowPos(me, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+    /// The user has put it somewhere.
+    fn moved_to(&mut self) {
+        let mut r = RECT::default();
+        if unsafe { GetWindowRect(hwnd(self.window), &mut r) }.is_ok() {
+            self.middle = Some(((r.left + r.right) / 2, (r.top + r.bottom) / 2));
         }
     }
     /// A film over the whole screen, and back.
@@ -1362,6 +1581,8 @@ impl Viewer {
             let _ = DwmSetWindowAttribute(me, DWMWA_WINDOW_CORNER_PREFERENCE, &round as *const _ as _, 4);
             let _ = SetWindowPos(me, Some(HWND_TOPMOST), to.left, to.top, to.right - to.left, to.bottom - to.top, SWP_NOACTIVATE);
         }
+        // How large the film is may have become known meanwhile.
+        self.resize();
         self.paint();
     }
     /// How wide a line is, for buttons that fit their words.
@@ -1428,7 +1649,12 @@ impl Viewer {
                 }
                 if let Some(s) = self.leaf() {
                     let n = self.wide(&s, 12.0, 400).max(88.0) + 8.0;
-                    let r = rect(a.x, low, a.w, PILL).center(n + 2.0 * BUTTON + 8.0, PILL);
+                    let left = match &self.view {
+                        View::Pages { sizes, .. } => rail(sizes.len(), a),
+                        View::Deck(s) => strip(&s.deck),
+                        _ => 0.0,
+                    };
+                    let r = rect(a.x + left, low, a.w - left, PILL).center(n + 2.0 * BUTTON + 8.0, PILL);
                     v.push((Spot::PageBefore, rect(r.x + 2.0, r.y + 2.0, BUTTON, BUTTON)));
                     v.push((Spot::PageAfter, rect(r.right() - 2.0 - BUTTON, r.y + 2.0, BUTTON, BUTTON)));
                 }
@@ -1527,29 +1753,29 @@ impl Viewer {
         match e {
             Ev::Size => self.paint(),
             Ev::Own => self.own = true,
-            Ev::Sized if std::mem::take(&mut self.own) => {
-                let (w, h) = self.size();
-                // Only the side that was dragged stays as it is.
-                let (w0, h0) = (self.habits.w, self.habits.h);
-                let m = screen(id(HWND(unsafe { MonitorFromWindow(hwnd(self.window), MONITOR_DEFAULTTONEAREST) }.0)));
-                let usual = card((m.w as f32 / s, m.h as f32 / s), (w0, h0));
-                if (w - usual.0).abs() > 2.0 {
-                    self.habits.w = Some(w.round());
+            Ev::Sized => {
+                if std::mem::take(&mut self.own) {
+                    // Only the side that was dragged stays as it is.
+                    let ((w, h), m) = (self.size(), self.screen());
+                    let was = rules::card((m.w as f32 / s, m.h as f32 / s), (self.stage.0, self.stage.1 + HEAD + FOOT), self.dragged);
+                    if (w - was.0).abs() > 2.0 {
+                        self.dragged.0 = Some(w);
+                    }
+                    if (h - was.1).abs() > 2.0 {
+                        self.dragged.1 = Some(h);
+                    }
+                    self.paint();
                 }
-                if (h - usual.1).abs() > 2.0 {
-                    self.habits.h = Some(h.round());
-                }
-                self.remember();
+                self.moved_to();
             }
-            Ev::Sized => {}
             Ev::Usual(wide) => {
                 if wide {
-                    self.habits.w = None;
+                    self.dragged.0 = None;
                 } else {
-                    self.habits.h = None;
+                    self.dragged.1 = None;
                 }
-                self.remember();
-                self.resize();
+                self.fit();
+                self.paint();
             }
             Ev::Dpi => {
                 self.scale = unsafe { GetDpiForWindow(hwnd(self.window)) }.max(96) as f32 / 96.0;
@@ -1918,6 +2144,12 @@ impl Viewer {
                 self.go(i);
             }
             View::Deck(_) => self.turn(1),
+            View::Pages { sizes, rail: r, .. } if x < rail(sizes.len(), a) => {
+                let i = ((y - GAP / 2.0 + r.at) / Rail::tall(sizes)).max(0.0) as usize;
+                if i < sizes.len() {
+                    self.go(i);
+                }
+            }
             _ => {}
         }
     }
@@ -1932,9 +2164,12 @@ impl Viewer {
                 s.strip = s.strip.min(y - tall).max(y + 2.0 * tall + GAP - h);
                 s.settle(h);
             }
-            View::Pages { sizes, page, at, .. } => {
+            View::Pages { sizes, page, at, rail, .. } => {
                 *page = i.min(sizes.len().saturating_sub(1));
                 at.1 = 0.0;
+                let (y, tall) = (*page as f32 * Rail::tall(sizes), Rail::tall(sizes));
+                rail.at = rail.at.min(y - tall).max(y + 2.0 * tall + GAP - h);
+                rail.settle(sizes, h);
             }
             _ => return,
         }
@@ -1952,9 +2187,9 @@ impl Viewer {
     }
     /// The wheel turns pages, one for each step of it. A page larger than the stage is read to its end first.
     fn turn_wheel(&mut self, by: f32) {
-        let a = self.area();
+        let (a, paper) = (self.area(), self.paper());
         if let View::Pages { sizes, page, at, .. } = &mut self.view {
-            let free = leaf_at(sizes, *page, a, self.large, *at).1 .1;
+            let free = leaf_at(sizes, *page, a, self.large, paper, *at).1 .1;
             let edge = if by < 0.0 { at.1 >= free - 0.5 } else { at.1 <= 0.5 };
             if !edge {
                 at.1 = (at.1 - by * 90.0).clamp(0.0, free);
@@ -2005,6 +2240,7 @@ impl Viewer {
                     View::Web(Some(p), ..) => p.zoom(self.large as f64),
                     _ => {}
                 }
+                self.fit();
                 self.paint();
             }
             _ => {}
@@ -2038,6 +2274,11 @@ impl Viewer {
                 at.0 -= by * 90.0;
                 self.scroll(0.0);
             }
+            View::Pages { sizes, rail: r, .. } if x < rail(sizes.len(), a) => {
+                r.at -= by * 90.0;
+                r.settle(sizes, a.h);
+                self.paint_body();
+            }
             View::Pages { .. } => self.turn_wheel(by),
             View::Deck(s) if x >= strip(&s.deck) => self.turn_wheel(by),
             View::Deck(s) => {
@@ -2066,8 +2307,10 @@ impl Viewer {
         self.paint_body();
     }
     fn drag(&mut self, dx: f32, dy: f32) {
-        let a = self.area();
+        let (a, x) = (self.area(), self.pointer.0 as f32 / self.scale);
         match &mut self.view {
+            // Among the small pages there is nothing to drag.
+            View::Pages { sizes, .. } if x < rail(sizes.len(), a) => {}
             View::Picture { b, size, zoom, .. } if zoom.by > 1.0 => {
                 let shown = shown(b, *size, a);
                 *zoom = zoom.moved(dx, dy, shown, (a.w, a.h));
@@ -2082,12 +2325,13 @@ impl Viewer {
         }
     }
     fn scroll(&mut self, by: f32) {
-        let a = self.area();
+        let (a, paper) = (self.area(), self.paper());
         match &mut self.view {
             // To the first or the last one.
             View::Pages { .. } | View::Deck(_) if by.abs() >= 1e9 => return self.go(if by < 0.0 { 0 } else { usize::MAX }),
-            View::Pages { sizes, page, at, .. } => {
-                let free = leaf_at(sizes, *page, a, self.large, *at).1;
+            View::Pages { sizes, page, at, rail, .. } => {
+                rail.settle(sizes, a.h);
+                let free = leaf_at(sizes, *page, a, self.large, paper, *at).1;
                 *at = (at.0.clamp(0.0, free.0), (at.1 + by).clamp(0.0, free.1));
             }
             View::Deck(s) => s.settle(a.h),
@@ -2367,8 +2611,8 @@ impl Viewer {
     fn paint_body(&mut self) {
         let (a, c, scale) = (self.area(), self.pal, self.scale);
         let (turn, wire) = (self.turn, self.wire.clone());
-        let large_as = self.large;
-        if let View::Pages { from, sizes, ready, asked, wide, page, .. } = &mut self.view {
+        let (large_as, paper) = (self.large, self.paper());
+        if let View::Pages { from, sizes, ready, asked, wide, page, rail: r, .. } = &mut self.view {
             // The pages of a comic have the size they have, those of a PDF are drawn to measure.
             let drawn = matches!(from, Source::Pdf(_));
             if let Source::Comic(c) = from {
@@ -2376,7 +2620,7 @@ impl Viewer {
             }
             // As sharp as it is shown, within reason.
             let sharp = |i: usize| {
-                let r = leaf_at(sizes, i, a, large_as, (0.0, 0.0)).0;
+                let r = leaf_at(sizes, i, a, large_as, paper, (0.0, 0.0)).0;
                 (r.w * scale * (PAGE / (r.w.max(r.h) * scale)).min(1.0)).round().max(1.0) as u32
             };
             let w = sharp(*page);
@@ -2402,6 +2646,31 @@ impl Viewer {
                         }
                     }
                 });
+            }
+            if rail(sizes.len(), a) > 0.0 {
+                let tall = Rail::tall(sizes);
+                let first = (r.at / tall) as usize;
+                let last = (((r.at + a.h) / tall) as usize).min(sizes.len() - 1);
+                r.eye.store(first, Relaxed);
+                r.ready.retain(|i, _| i + AROUND >= first && *i <= last + AROUND);
+                let need: Vec<usize> = (first..=last).filter(|i| !r.ready.contains_key(i) && r.asked.insert(*i)).collect();
+                if !need.is_empty() {
+                    let (from, wire, eye) = (from.clone(), self.wire.clone(), r.eye.clone());
+                    let (w, side) = ((LEAF * scale) as u32, (Rail::leaf(sizes).max(LEAF) * scale) as u32);
+                    look::thread("leaves", move || {
+                        for i in need {
+                            let wanted = || i.abs_diff(eye.load(Relaxed)) <= AROUND;
+                            let p = match &from {
+                                _ if !wanted() => None,
+                                Source::Pdf(p) => p.page(i, w).ok(),
+                                Source::Comic(c) => c.small(i, side, wanted),
+                            };
+                            if !wire.send(News::Leaf(turn, i, p)) {
+                                return;
+                            }
+                        }
+                    });
+                }
             }
         }
         if let View::Deck(s) = &mut self.view {
@@ -2449,12 +2718,37 @@ impl Viewer {
                     p.image_fit(b, to, 1.0);
                     p.unclip();
                 }
-                View::Pages { from, sizes, ready, page, at, .. } => {
-                    let q = leaf_at(sizes, *page, a, large_as, *at).0;
+                View::Pages { from, sizes, ready, page, at, rail: small, .. } => {
+                    let q = leaf_at(sizes, *page, a, large_as, paper, *at).0;
+                    let blank = if matches!(from, Source::Pdf(_)) { Color::WHITE } else { c.track };
+                    let left = rail(sizes.len(), a);
+                    p.clip(rect(left, 0.0, r.w - left, r.h));
                     under(p, q);
-                    p.fill(q, 4.0, if matches!(from, Source::Pdf(_)) { Color::WHITE } else { c.track });
-                    if let Some(b) = ready.get(page) {
+                    p.fill(q, 4.0, blank);
+                    // Until it is sharp, the small one does.
+                    if let Some(b) = ready.get(page).or(small.ready.get(page)) {
                         p.image(b, q, 4.0, 1.0);
+                    }
+                    p.unclip();
+                    if left > 0.0 {
+                        let (tall, leaf) = (Rail::tall(sizes), Rail::leaf(sizes));
+                        for (i, size) in sizes.iter().enumerate().take(((small.at + r.h) / tall) as usize + 1).skip((small.at / tall) as usize) {
+                            let y = GAP + i as f32 * tall - small.at;
+                            let on = i == *page;
+                            let b = small.ready.get(&i);
+                            let (w, h) = b.map_or(*size, |b| (b.w as f32, b.h as f32));
+                            let k = (LEAF / w).min(leaf / h);
+                            let q = rect((left - LEAF) / 2.0 + 2.0, y, LEAF, leaf).center(w * k, h * k);
+                            if on {
+                                p.stroke(q.inset(-4.0, -4.0), 5.0, 2.5, c.accent);
+                            }
+                            p.fill(q, 2.0, blank);
+                            if let Some(b) = b {
+                                p.image_part(b, q, [0.0; 4]);
+                            }
+                            p.stroke(q, 2.0, 1.0, c.line);
+                            p.text(&(i + 1).to_string(), rect(2.0, y + leaf + 3.0, left, 16.0), center(11.0, if on { 600 } else { 400 }, if on { c.text } else { c.faint }));
+                        }
                     }
                 }
                 View::List { items, all, at, chosen, .. } => {
@@ -2606,17 +2900,30 @@ fn large(d: &Deck, a: Rect) -> Rect {
     let k = (r.w / d.size.0).min(r.h / d.size.1).max(0.01);
     r.center(d.size.0 * k, d.size.1 * k)
 }
+/// How much room the small pages take; a single one needs none.
+fn rail(pages: usize, a: Rect) -> f32 {
+    if pages > 1 && a.w >= NARROW {
+        RAIL
+    } else {
+        0.0
+    }
+}
 /// The place of a page on the stage where it fits as a whole at the usual size, and how far it can be scrolled if it does
-/// not. `at` is how far it is.
-fn leaf_at(sizes: &[(f32, f32)], i: usize, a: Rect, large: f32, at: (f32, f32)) -> (Rect, (f32, f32)) {
+/// not. `at` is how far it is, `paper` how much larger than it really is it may be shown at the usual size.
+fn leaf_at(sizes: &[(f32, f32)], i: usize, a: Rect, large: f32, paper: f32, at: (f32, f32)) -> (Rect, (f32, f32)) {
     let (w, h) = sizes.get(i).copied().unwrap_or((1.0, 1.0));
     let low = if sizes.len() > 1 { LOW } else { PAD };
-    let (aw, ah) = ((a.w - 2.0 * PAD).max(1.0), (a.h - PAD - low).max(1.0));
-    let k = (aw / w).min(ah / h) * large;
+    let left = rail(sizes.len(), a);
+    let (aw, ah) = ((a.w - left - 2.0 * PAD).max(1.0), (a.h - PAD - low).max(1.0));
+    let k = (aw / w).min(ah / h).min(paper) * large;
     let (w, h) = (w * k, h * k);
     let free = ((w - aw).max(0.0), (h - ah).max(0.0));
     let put = |room: f32, long: f32, free: f32, at: f32| PAD + if free > 0.0 { -at.clamp(0.0, free) } else { (room - long) / 2.0 };
-    (rect(put(aw, w, free.0, at.0), put(ah, h, free.1, at.1), w, h), free)
+    (rect(left + put(aw, w, free.0, at.0), put(ah, h, free.1, at.1), w, h), free)
+}
+/// Lines that go on in the next one if there is no room.
+fn prose(path: &str) -> bool {
+    matches!(extension(path).as_str(), "txt" | "log" | "srt" | "vtt" | "rst" | "tex")
 }
 /// A soft shadow, so that a sheet lies on the stage.
 fn under(p: &Painter, q: Rect) {
@@ -2634,7 +2941,7 @@ fn shade(c: Color) -> windows::UI::Color {
     let part = |v: f32| (v * 255.0).round() as u8;
     windows::UI::Color { A: 255, R: part(c.r), G: part(c.g), B: part(c.b) }
 }
-/// Where its size and the volume are kept. The settings belong to the bar, which would write over them.
+/// Where the volume is kept. The settings belong to the bar, which would write over them.
 fn habits() -> std::path::PathBuf {
     util::data_dir().join("look.json")
 }

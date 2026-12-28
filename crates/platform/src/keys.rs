@@ -385,6 +385,15 @@ pub fn paste() {
         SendInput(&[press(VK_CONTROL, false), press(VK_V, false), press(VK_V, true), press(VK_CONTROL, true)], size_of::<INPUT>() as i32);
     }
 }
+/// Write this for the user, as if it were on the keyboard. The clipboard keeps what it has.
+pub fn write(text: &str) {
+    let key = |unit: u16, up: KEYBD_EVENT_FLAGS| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wScan: unit, dwFlags: KEYEVENTF_UNICODE | up, dwExtraInfo: OURS, ..Default::default() } },
+    };
+    let all: Vec<INPUT> = text.encode_utf16().flat_map(|u| [key(u, Default::default()), key(u, KEYEVENTF_KEYUP)]).collect();
+    unsafe { SendInput(&all, size_of::<INPUT>() as i32) };
+}
 /// Is something held down that would turn Ctrl+V into something else, or Enter, which would repeat?
 pub fn busy() -> bool {
     [VK_LWIN, VK_RWIN, VK_SHIFT, VK_CONTROL, VK_MENU, VK_RETURN, VK_V].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0)

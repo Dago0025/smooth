@@ -206,6 +206,9 @@ pub enum Act {
     /// Copy it and put it where the user was writing.
     Paste(u64),
     StashCopy(u64),
+    /// Write this sign where the user was writing, or only copy it.
+    Sign(char),
+    SignCopy(char),
     StashPin(u64),
     StashDelete(u64),
     StashClear,
@@ -523,6 +526,9 @@ pub struct State {
     /// What the list of copied things shows, and which part of them.
     pub clips: Vec<u64>,
     pub sort: Sort,
+    /// The signs next to them, and those used last.
+    pub signs: Vec<char>,
+    pub signs_used: Vec<char>,
     /// Which of them, in search, in that list and in the switcher.
     pub selected: usize,
     pub screen_day: i64,
@@ -612,6 +618,8 @@ impl State {
             arrange: false,
             clips: vec![],
             sort: Sort::All,
+            signs: vec![],
+            signs_used: vec![],
             selected: 0,
             screen_day: 0,
             wifi_ask: None,
@@ -641,6 +649,22 @@ impl State {
     }
     /// Which of the listed clips to begin with: the one copied last. Those kept for good stand above
     /// it. In a search the best is always the first.
+    /// How many signs fit in a row of the list, and in the one that is always at hand.
+    pub const SIGNS: usize = 15;
+    pub const AT_HAND: usize = 20;
+    /// The signs the list of copied things offers.
+    pub fn find_signs(&mut self) {
+        let q = self.draft(Field::Clips).trim().to_string();
+        self.signs = match self.sort {
+            Sort::Signs => smooth_core::signs::find(&q),
+            Sort::All if q.is_empty() => smooth_core::signs::quick(&self.signs_used, Self::AT_HAND),
+            Sort::All => smooth_core::signs::find(&q).into_iter().take(Self::AT_HAND).collect(),
+            _ => vec![],
+        };
+    }
+    pub fn sign_lines(&self) -> Vec<(Option<smooth_core::signs::Group>, std::ops::Range<usize>)> {
+        smooth_core::signs::lines(&self.signs, Self::SIGNS, self.draft(Field::Clips).trim().is_empty())
+    }
     pub fn newest(&self) -> usize {
         let kept = |id: &u64| self.stash.get(*id).is_some_and(|i| i.pinned);
         self.clips.iter().position(|id| !kept(id)).filter(|_| self.draft(Field::Clips).trim().is_empty()).unwrap_or(0)

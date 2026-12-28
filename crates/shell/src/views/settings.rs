@@ -234,6 +234,8 @@ fn rows(l: &mut List, p: Page) {
                 let r = rect(q.right() - 220.0, q.cy() - 15.0, 220.0, 30.0);
                 l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
             }
+            l.pick(tr("Shadows"), "", picks!(cfg.look.shadow, look.shadow; tr("No shadows") => Shade::Off, tr("Soft shadows") => Shade::Soft, tr("Strong shadows") => Shade::Strong));
+            l.pick(tr("Shape of the bar"), "", picks!(cfg.look.corners, look.corners; tr("Like a pill") => Corners::Round, tr("Softened corners") => Corners::Soft));
             accent(l);
             l.field(tr("Typeface"), tr("Name of an installed font; empty for the system one"), Field::Font, "Segoe UI");
             l.section(tr("Motion"));

@@ -3,6 +3,23 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.6
+
+### New
+
+- Special characters in the clipboard list (Win+V, or a click on the pill). A row above what you copied has those you used last and the usual ones, such as
+  È, «», →, €; a click writes one where you were typing, and what is on the clipboard stays there. *Characters* has all of them in groups. The search finds
+  them by name, in English or Italian: "arrow", "caporali", "e acuto".
+- The islands of the bar can have softened corners instead of ends like a pill: Settings, *Appearance*, *Shape of the bar*.
+- Pages of PDFs and comics have a strip of small pictures at the side, as slides already had. Click one to go there, or scroll through them.
+
+### Changed
+
+- The shadows of the bar, the panels and the menus are much lighter. Settings, *Appearance*, *Shadows* has the old ones, and none.
+- The preview of a file is as large as what is in it: a small picture gets a small window, a page one of its shape, a short text a low one. It changes
+  from file to file and stays around the same place. If you drag an edge, that side stays as it is until you close the preview; a double click on the edge
+  lets it fit again. The size it used to remember for good is no longer used.
+
 ## 0.6.5
 
 ### New
