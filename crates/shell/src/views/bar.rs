@@ -102,6 +102,13 @@ fn detail(st: &State, i: Island) -> String {
             what + &all.join(", ")
         }
         Island::ScreenTime => span(st.screen.total(Date::of(st.now))),
+        Island::Pill if st.pill() == Pill::Idle => match st.rest() {
+            Rest::Event(start, title) => format!("{} {title}", st.clock(minutes(start))),
+            Rest::Todo(open, 0) => plural(open as u64, "open task", "open tasks"),
+            Rest::Todo(open, late) => format!("{}, {}", plural(open as u64, "open task", "open tasks"), tr("{} overdue").replace("{}", &late.to_string())),
+            Rest::Copied(id) => st.stash.get(id).map(super::clips::kind).unwrap_or_default(),
+            Rest::Hello => greeting(st),
+        },
         _ => String::new(),
     }
 }
@@ -129,6 +136,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
             Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
             Pill::Code => (format!("{}: {}", tr("Copy"), st.code.as_ref()?.digits), Act::CopyCode),
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
+            Pill::Idle if st.cfg.bar.pill_clips => (tr("Clipboard").to_string(), Act::Toggle(What::Clips)),
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
         }),
         Island::Memory => w("Memory"),
@@ -555,16 +563,57 @@ pub fn shot_place(st: &State) -> Option<Rect> {
     Some(rect(SHOT_GAP, (PILL_H - SHOT_H) / 2.0, w, SHOT_H))
 }
 
-fn pill(f: &mut Flow, st: &State) {
+/// The pill with nothing urgent to say: something useful, and a sign for what a click opens.
+fn rest(f: &mut Flow, st: &State) {
     let c = f.c;
-    match st.pill() {
-        Pill::Idle => {
-            f.gap(18.0);
+    f.gap(17.0);
+    let mut told = false;
+    match st.rest() {
+        Rest::Event(start, title) => {
+            f.icon(g::CALENDAR, 15.0, c.accent);
+            f.gap(9.0);
+            f.text(&st.clock(minutes(start)), 12.5, 400, c.dim);
+            f.gap(7.0);
+            let w = f.sh.measure(&title, 13.0, 600, None).0.min(210.0).ceil() + 1.0;
+            f.add(w, |ui, r| ui.text(&title, r, 13.0, 600, c.text));
+        }
+        Rest::Todo(open, late) => {
+            f.icon(g::TODO, 15.0, c.accent);
+            f.gap(9.0);
+            f.text(&plural(open as u64, "open task", "open tasks"), 13.0, 600, c.text);
+            if late > 0 {
+                f.gap(8.0);
+                f.text(&tr("{} overdue").replace("{}", &late.to_string()), 12.5, 400, c.warn);
+            }
+        }
+        Rest::Copied(id) => {
+            let Some(i) = st.stash.get(id) else { return };
+            told = true;
+            f.icon(g::STASH, 15.0, c.accent);
+            f.gap(9.0);
+            let what = super::clips::kind(i);
+            let w = f.sh.measure(&what, 13.0, 600, None).0.min(210.0).ceil() + 1.0;
+            f.add(w, |ui, r| ui.text(&what, r, 13.0, 600, c.text));
+            f.gap(8.0);
+            f.text(&super::home::ago(st, i.at), 12.5, 400, c.dim);
+        }
+        Rest::Hello => {
             f.add(8.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent));
             f.gap(9.0);
             f.text(&greeting(st), 13.5, 600, c.text);
-            f.gap(20.0);
         }
+    }
+    if st.cfg.bar.pill_clips && !told {
+        f.gap(12.0);
+        f.icon(g::STASH, 13.0, c.faint);
+    }
+    f.gap(18.0);
+}
+
+fn pill(f: &mut Flow, st: &State) {
+    let c = f.c;
+    match st.pill() {
+        Pill::Idle => rest(f, st),
         Pill::Agents => {
             let list = st.busy_agents();
             let Some(a) = list.first() else { return };

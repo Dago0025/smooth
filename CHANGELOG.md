@@ -3,6 +3,22 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.5
+
+### New
+
+- With nothing urgent to say, the pill no longer only says hello. It shows the next event of today, or how many tasks are open and overdue, or what sort of
+  thing you copied last. What is in a copied text is never shown there, as others may see your screen.
+- At rest, a click on the pill opens the clipboard, the same list as Win+V, and files dropped on the pill go there. The clock opens the home panel, which no
+  longer has a second, smaller list of the same things. If you liked it better before: Settings, Home, *Opens what you copied*.
+
+### Changed
+
+- Smooth starts sooner after signing in. Windows makes programs in its list of startup apps wait; Smooth now has a task in the Task Scheduler instead, which
+  does not. If you had *Start with Windows* on, this changes by itself the first time this version runs, and Smooth is no longer among the startup apps in
+  Task Manager. The switch in the settings works as before.
+- If Smooth is there before the Windows taskbar, it hides the taskbar as soon as that appears.
+
 ## 0.6.4
 
 ### Fixed

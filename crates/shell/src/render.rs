@@ -306,8 +306,26 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 if mode != "code" {
                     st.code = None;
                 }
-                if mode == "next" {
-                    st.events[0].start = st.now + 480;
+                match mode {
+                    "next" => st.events[0].start = st.now + 480,
+                    // What it says at rest.
+                    "event" | "todo" | "copied" | "hello" => {
+                        st.events.clear();
+                        st.own.clear();
+                        if mode == "event" {
+                            st.events.push(Event { title: "Call with the printer".into(), start: st.now + 7260, end: st.now + 9000, ..Default::default() });
+                        }
+                        if mode != "todo" {
+                            st.todos.clear();
+                        }
+                        if mode == "hello" {
+                            st.stash = Default::default();
+                        } else {
+                            copy(st);
+                            st.shot = None;
+                        }
+                    }
+                    _ => {}
                 }
                 What::Island(Island::Pill)
             }

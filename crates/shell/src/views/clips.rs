@@ -222,6 +222,18 @@ pub fn title(i: &StashItem) -> String {
         StashKind::Code { code, .. } => super::bar::spaced(code),
     }
 }
+/// What sort of thing it is. The bar is always in view, also when the screen is shared, so it never says what is in a text.
+pub fn kind(i: &StashItem) -> String {
+    match &i.kind {
+        StashKind::Text(_) => match i.link() {
+            // An address can hold a key, or a name and a password.
+            Some(_) => tr("Link").into(),
+            None => tr("Text").into(),
+        },
+        StashKind::Code { .. } => tr("Login code").into(),
+        StashKind::Files(_) | StashKind::Image(_) => title(i),
+    }
+}
 /// A few words more.
 pub fn about(i: &StashItem) -> String {
     match &i.kind {

@@ -304,6 +304,18 @@ pub fn thread(name: &str, f: impl FnOnce() + Send + 'static) {
     }
 }
 
+/// Right after signing in, the services of Windows may not be up yet. Whoever cannot do without one asks again for a while.
+pub fn patiently<T>(mut f: impl FnMut() -> windows::core::Result<T>) -> windows::core::Result<T> {
+    let mut left = 30;
+    loop {
+        match f() {
+            Err(_) if left > 0 => left -= 1,
+            r => return r,
+        }
+        std::thread::sleep(std::time::Duration::from_secs(2));
+    }
+}
+
 pub fn process_path(pid: u32) -> Option<String> {
     unsafe {
         let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;

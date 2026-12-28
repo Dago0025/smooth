@@ -1329,10 +1329,16 @@ impl App {
                 self.at_the_edge(n);
                 let (x, y) = self.screens[n].desktop_point(sx, sy);
                 let on_pill = matches!(self.screens[n].hit(&self.st, x, y), Some((Slot::Bar(Island::Pill), _)));
-                if on_pill && self.shown.panel.is_none() && self.st.cfg.home.stash {
+                let clips = self.st.cfg.bar.pill_clips;
+                if on_pill && self.shown.panel.is_none() && (clips || self.st.cfg.home.stash) {
                     (self.st.tab, self.st.day) = (Tab::Stash, self.st.today());
                     if let (m, Some(r)) = (self.screens[n].m.id, self.screens[n].island(Island::Pill)) {
-                        self.open_soft(What::Home, m, r);
+                        self.open_soft(if clips { What::Clips } else { What::Home }, m, r);
+                        if clips {
+                            // All of it, but the keyboard stays with the program the files come from.
+                            self.st.drafts.insert(Field::Clips, TextBox::default());
+                            self.sort_clips(smooth_core::stash::Sort::All);
+                        }
                     }
                 }
                 self.cancel(Tick::Unhover);

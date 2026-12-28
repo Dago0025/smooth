@@ -19,7 +19,7 @@ fn list_height(st: &State, ctx: Ctx) -> f32 {
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
-    [(h.stash, Tab::Stash), (h.todo, Tab::Todo), (h.notifications && h.chats, Tab::Chats), (h.notifications, Tab::Notes)].into_iter().filter(|t| t.0).map(|t| t.1).collect()
+    [(h.stash && !st.cfg.bar.pill_clips, Tab::Stash), (h.todo, Tab::Todo), (h.notifications && h.chats, Tab::Chats), (h.notifications, Tab::Notes)].into_iter().filter(|t| t.0).map(|t| t.1).collect()
 }
 /// The tab on show; the chosen one may have been switched off.
 fn tab(st: &State) -> Option<Tab> {

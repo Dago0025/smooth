@@ -71,6 +71,8 @@ pub enum Msg {
     ChosenIcon(String, String),
     /// Colour under the pointer while picking; `true` when it was clicked.
     Picked(Option<(Color, i32, i32, bool)>),
+    /// Whether we start with Windows, and what went wrong with changing that.
+    Autostart(bool, Option<String>),
 }
 
 /// A way back to the interface's thread, which it wakes up.
@@ -227,6 +229,15 @@ pub fn stats(link: &Link) -> Sender<StatsAsk> {
         }
     });
     tx
+}
+
+/// Find out whether we start with Windows, after changing it if that is asked for.
+pub fn autostart(link: &Link, to: Option<bool>) {
+    let link = link.clone();
+    thread("autostart", move || {
+        let wrong = to.and_then(|on| crate::install::set_autostart(on).err()).map(|e| e.message());
+        link.send(Msg::Autostart(crate::install::autostart(), wrong));
+    });
 }
 
 static APPS: AtomicU64 = AtomicU64::new(0);

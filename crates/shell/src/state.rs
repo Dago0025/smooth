@@ -381,6 +381,18 @@ pub enum Pill {
     Idle,
 }
 
+/// What it says when none of that is the case; again the first that applies.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Rest {
+    /// Later today: when it starts, and its title.
+    Event(i64, String),
+    /// Things to do, and how many of them should have been done by now.
+    Todo(usize, usize),
+    /// The last thing that was copied.
+    Copied(u64),
+    Hello,
+}
+
 /// A calendar at an address.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Feed {
@@ -764,10 +776,32 @@ impl State {
     }
     /// The first event starting within the hour, own ones included.
     fn next_event(&self) -> Option<(i64, &str)> {
+        self.timed().filter(|e| (self.now - 300..=self.now + 3600).contains(&e.0)).min_by_key(|e| e.0)
+    }
+    /// Everything with a time.
+    fn timed(&self) -> impl Iterator<Item = (i64, &str)> {
         let events = self.events.iter().filter(|e| !e.all_day).map(|e| (e.start, e.title.as_str()));
         // Without a time they are kept at midnight.
         let own = self.own.iter().filter(|e| minutes(e.start) != 0).map(|e| (e.start, e.title.as_str()));
-        events.chain(own).filter(|e| (self.now - 300..=self.now + 3600).contains(&e.0)).min_by_key(|e| e.0)
+        events.chain(own)
+    }
+    pub fn rest(&self) -> Rest {
+        let tonight = self.today().add(1).at(0);
+        if let Some((start, title)) = self.timed().filter(|e| e.0 > self.now && e.0 < tonight).min_by_key(|e| e.0) {
+            return Rest::Event(start, title.into());
+        }
+        if self.cfg.home.todo {
+            let open: Vec<_> = self.to_do().into_iter().filter(|t| !t.done).collect();
+            if !open.is_empty() {
+                return Rest::Todo(open.len(), open.iter().filter(|t| t.late.is_some()).count());
+            }
+        }
+        // What was copied yesterday is no news.
+        let fresh = |at: i64| os::util::now() - at < 12 * 3600;
+        match self.stash.items.first() {
+            Some(i) if self.cfg.bar.pill_clips && fresh(i.at) => Rest::Copied(i.id),
+            _ => Rest::Hello,
+        }
     }
     /// Events of one day, own ones included, in order.
     pub fn agenda(&self, day: Date) -> Vec<Entry> {
@@ -876,5 +910,36 @@ mod tests {
         st.now = d.at(23 * 60 + 30);
         st.own = vec![own("Birthday", d.add(1).at(0))];
         assert_eq!(st.next_event(), None);
+    }
+    #[test]
+    fn a_pill_at_rest_says_something_useful() {
+        use smooth_core::google_tasks::{Task as Chore, Tasks};
+        use smooth_core::stash::StashKind;
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let d = Date::new(2026, 12, 28);
+        st.now = d.at(9 * 60);
+        assert_eq!((st.pill(), st.rest()), (Pill::Idle, Rest::Hello));
+        st.stash.push(StashKind::Text("old".into()), os::util::now() - 86400, None);
+        assert_eq!(st.rest(), Rest::Hello, "yesterday's is no news");
+        st.stash.push(StashKind::Text("hunter2".into()), os::util::now(), None);
+        let id = st.stash.items[0].id;
+        assert_eq!(st.rest(), Rest::Copied(id));
+        assert!(!crate::views::clips::kind(&st.stash.items[0]).contains("hunter2"), "everybody can see the bar");
+        // The list is not behind the pill, so there is no reason to talk about it.
+        st.cfg.bar.pill_clips = false;
+        assert_eq!(st.rest(), Rest::Hello);
+        st.cfg.bar.pill_clips = true;
+
+        let chore = |id: &str, days, done| Chore { id: id.into(), title: id.into(), due: Some(d.add(days)), done, ..Default::default() };
+        st.tasks_of_google = Tasks { linked: true, known: true, list: vec![chore("a", -1, false), chore("b", 0, false), chore("c", 0, true), chore("d", 3, false)], problem: None };
+        assert_eq!(st.rest(), Rest::Todo(2, 1));
+
+        let call = |start| Event { title: "Call".into(), start, end: start + 1800, ..Default::default() };
+        st.events = vec![call(d.add(1).at(600)), call(d.at(8 * 60))];
+        assert_eq!(st.rest(), Rest::Todo(2, 1), "neither tomorrow's nor one that is over");
+        st.events.push(call(d.at(15 * 60 + 30)));
+        assert_eq!((st.pill(), st.rest()), (Pill::Idle, Rest::Event(d.at(15 * 60 + 30), "Call".into())));
+        st.now = d.at(15 * 60);
+        assert_eq!(st.pill(), Pill::Next(d.at(15 * 60 + 30), "Call".into()));
     }
 }

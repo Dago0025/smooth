@@ -4,7 +4,7 @@ use crate::win::{call, Call};
 use smooth_core::i18n::tr;
 use smooth_core::store::write_atomic;
 use smooth_core::APP;
-use smooth_platform::{apps, taskbar, util};
+use smooth_platform::{apps, startup, taskbar, util};
 use std::io::{Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -14,7 +14,7 @@ use windows::core::{w, Error, HSTRING};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
-use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+use windows::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, NORMAL_PRIORITY_CLASS};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 type Done = windows::core::Result<()>;
@@ -31,17 +31,55 @@ fn wrong(m: impl std::fmt::Display) -> Error {
     Error::new(E_FAIL, m.to_string())
 }
 
-pub fn autostart() -> bool {
+/// What the task that starts us with Windows calls us with.
+pub const START: &str = "--start";
+
+/// The entry under `Run`, unless it is switched off. Before there was the task it was the only way, and it still is the second best.
+fn run_entry() -> Option<String> {
     let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
-    !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some()
+    util::reg_text(HKEY_CURRENT_USER, RUN, APP).filter(|_| !off)
+}
+/// These ask a service of Windows, so not from the thread of the interface.
+pub fn autostart() -> bool {
+    run_entry().is_some() || startup::program().is_some()
 }
 pub fn set_autostart(on: bool) -> Done {
-    util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
-    if on {
-        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()))
-    } else {
+    starts(on.then(exe).as_deref())
+}
+/// Which program starts when the user signs in.
+fn starts(program: Option<&Path>) -> Done {
+    let clear = || {
+        util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
         util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
-        Ok(())
+    };
+    let Some(p) = program else {
+        clear();
+        return startup::remove();
+    };
+    let p = p.to_string_lossy();
+    if startup::add(&p, START).is_ok() {
+        clear();
+        return Ok(());
+    }
+    // Some companies do not let their people have tasks.
+    util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
+    util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{p}\""))
+}
+/// Whoever starts with Windows from an earlier version does so sooner from now on.
+pub fn hurry() {
+    let own = exe();
+    if run_entry().is_some_and(|p| p.trim_matches('"').eq_ignore_ascii_case(&own.to_string_lossy())) {
+        let _ = starts(Some(&own));
+    }
+}
+/// Called by the task. It ends at once, so there is nothing left that *End* in the Task Scheduler could take along, the guard included.
+pub fn start() {
+    if crate::guard::running() {
+        return;
+    }
+    let go = |flags: u32| Command::new(exe()).creation_flags(flags | CREATE_NEW_PROCESS_GROUP.0 | NORMAL_PRIORITY_CLASS.0).spawn();
+    if let Err(e) = go(CREATE_BREAKAWAY_FROM_JOB.0).or_else(|_| go(0)) {
+        failed(&wrong(e));
     }
 }
 
@@ -95,8 +133,8 @@ pub fn install() -> Done {
     }
     if from != to {
         // From now on Windows starts the installed copy, not the downloaded one.
-        if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
-            util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
+        if autostart() {
+            starts(Some(&to))?;
         }
         Command::new(&to).spawn().map_err(wrong)?;
     }
