@@ -368,7 +368,9 @@ fn off(ui: &mut Ui, mut a: Rect) {
         a.cut_top(8.0);
         for (r, secs) in a.columns(4, 6.0).into_iter().zip([1800, 3600, 7200, 10800]) {
             let label = smooth_core::i18n::span(secs);
-            ui.button(r, None, &label, Kind::Normal, Act::OffIn(secs)).label = format!("{}: {}", tr("Scheduled shutdown"), tr("in {}").replace("{}", &label));
+            // `1h 0m` is just `1h`.
+            let label = if secs % 3600 == 0 { label.split(' ').next().unwrap_or(&label) } else { &label };
+            ui.button(r, None, label, Kind::Normal, Act::OffIn(secs)).label = format!("{}: {}", tr("Scheduled shutdown"), tr("in {}").replace("{}", label));
         }
         return;
     };
