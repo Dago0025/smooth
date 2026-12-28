@@ -642,7 +642,11 @@ fn bell(f: &mut Flow, st: &State) {
     f.gap(8.0);
     let r = rect(from, 7.0, f.x - from, f.h - 14.0);
     if let Some(ui) = &mut f.ui {
-        let what = if n > 0 { plural(n as u64, "message", "messages") } else { tr("No messages").into() };
+        let what = match n {
+            0 if st.notes_denied => tr("Windows is not sharing notifications").into(),
+            0 => tr("No messages").into(),
+            _ => plural(n as u64, "message", "messages"),
+        };
         let s = ui.spot(r, tr("Chats"), within(st, r.h / 2.0), Act::Chats);
         s.alt = Act::Open(What::Menu(Menu::Bar));
         s.tip = Some(format!("{}: {what}", tr("Chats")));

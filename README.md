@@ -33,8 +33,8 @@ three speeds.
 **The pill** in the middle shows what matters now: the music with a live sound wave, a running timer, the next event, a
 notification, a volume change, a microphone or camera in use, a login code to copy. With nothing urgent it tells the next event of today, how many tasks are
 open, or what sort of thing you copied last. A click then opens what you copied; files dropped on the pill go there too, ready to be dragged
-out again into any program. The clock opens the home panel:
-A bell at its end counts the messages that wait from WhatsApp, Telegram, Google Chat and Meet; a click opens them.
+out again into any program. A bell at its end counts the messages that wait from WhatsApp, Telegram, Google Chat and Meet, and opens them. The clock opens
+the home panel:
 
 - player with seeking, timer and focus mode;
 - to-do list, notifications, calendar. “Dentist at 3 pm tomorrow” is enough to add an event.
