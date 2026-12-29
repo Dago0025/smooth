@@ -664,7 +664,7 @@ fn work(f: &mut Flow, st: &State) {
         return;
     }
     let time = on.map(|w| super::hours::short(st.now - w.start));
-    let says = on.map_or(tr("Write down what you are doing").into(), |w| super::hours::title(w));
+    let says = on.map_or(tr("Write down what you are doing").into(), super::hours::title);
     badge(f, st, g::CLOCK, time.as_deref(), tr("Hours"), says, Act::Hours);
 }
 

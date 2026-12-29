@@ -122,6 +122,7 @@ impl App {
             self.forget_line();
             let at = self.st.clock(minutes(at));
             self.say(&tr("Hours: stopped at {}").replace("{}", &at), tr("Nobody was at the computer after that"));
+            return self.hours_changed();
         }
         self.unsaved.hours = true;
         self.after(Tick::Save, 60_000);
