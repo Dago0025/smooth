@@ -160,7 +160,12 @@ pub fn parse(text: &str, known: &[String]) -> Line {
         let name = known.iter().filter_map(|k| Some((k.as_str(), after(rest, k)?))).max_by_key(|k| k.0.len());
         // Somebody new has a name of one word, unless there is a colon.
         let end = rest.find([':', ' ']).filter(|_| !rest.contains(": ")).or(rest.find(':')).unwrap_or(rest.len());
-        let (name, rest) = name.unwrap_or_else(|| rest.split_at(end));
+        let (name, rest) = name.unwrap_or_else(|| {
+            let (name, rest) = rest.split_at(end);
+            // The beginning of a word is enough for somebody known, as in the list; with a colon it is a new name.
+            let short = || likely(name.trim_end_matches(','), known).into_iter().find(|x| x.0 < 2).map(|x| x.1.as_str());
+            (Some(name).filter(|n| rest.starts_with(':') || n.chars().count() < 3).or_else(short).unwrap_or(name), rest)
+        });
         let rest = rest.trim_start_matches([':', ',', ' ']);
         return line(name.trim_end_matches(','), format!("{before}{rest}").trim());
     }
@@ -188,6 +193,10 @@ fn mention(text: &str) -> Option<(&str, &str)> {
 /// does, then the rest. Nothing once more has been typed than a name.
 pub fn meant(text: &str, known: &[String]) -> Vec<String> {
     let Some((_, typed)) = mention(text) else { return vec![] };
+    likely(typed, known).into_iter().map(|x| x.1.clone()).collect()
+}
+/// Those with these letters in them, and how likely each is; 0 is best.
+fn likely<'k>(typed: &str, known: &'k [String]) -> Vec<(i32, &'k String)> {
     let typed = typed.to_lowercase();
     let rank = |name: &String| {
         let name = name.to_lowercase();
@@ -201,7 +210,7 @@ pub fn meant(text: &str, known: &[String]) -> Vec<String> {
     };
     let mut v: Vec<_> = known.iter().filter_map(|k| Some((rank(k)?, k))).collect();
     v.sort_by_key(|x| x.0);
-    v.into_iter().map(|x| x.1.clone()).collect()
+    v
 }
 /// The line with this name in place of `@` and the letters, ready to go on.
 pub fn named(text: &str, name: &str) -> String {
@@ -555,6 +564,8 @@ mod tests {
         assert_eq!(p("@blue harbour new site"), is("Blue Harbour", "new site", When::Open));
         assert_eq!(p("@Rossi Parma dalle 9:30 site"), is("Rossi Parma", "site", When::Since(570)));
         assert_eq!((p("@Anna call"), p("@Anna Verdi: call")), (is("Anna", "call", When::Open), is("Anna Verdi", "call", When::Open)));
+        assert_eq!((p("@har call 45m"), p("site @ros")), (is("Blue Harbour", "call", When::For(2700)), is("Rossi", "site", When::Open)));
+        assert_eq!((p("@Ros: call"), p("@ro call"), p("@arb call")), (is("Ros", "call", When::Open), is("ro", "call", When::Open), is("arb", "call", When::Open)));
         assert_eq!((p("mail to a@b.it"), p("@ call")), (is("", "mail to a@b.it", When::Open), is("", "@ call", When::Open)));
 
         let known: Vec<String> = ["Great Harbour", "Harbour Office", "Rossi", "Sharp"].map(String::from).to_vec();
