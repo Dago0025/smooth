@@ -536,7 +536,7 @@ impl App {
         if let Some(left) = running {
             let ms = left.subsec_millis() as u64 + 2;
             self.after(Tick::Second, if ms > 990 || left.is_zero() { 1 } else { ms });
-        } else if home && playing {
+        } else if home && (playing || self.st.tab == Tab::Hours && self.st.log.running.is_some()) {
             self.after(Tick::Second, 1000);
         }
         // When does what the pill shows run out?
@@ -587,6 +587,9 @@ impl App {
             Tick::Second => {
                 if self.st.timer.as_ref().is_some_and(|t| t.paused.is_none() && t.left().is_zero()) {
                     self.timer_done();
+                }
+                if self.st.log.running.is_some() {
+                    self.st.now = util::local_now();
                 }
                 self.dirty |= topic::TIMER | if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };
             }

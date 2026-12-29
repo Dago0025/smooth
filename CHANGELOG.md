@@ -3,6 +3,13 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.9
+
+### Better
+
+- *Hours*: what is running shows its seconds, and the button to end it says *Stop*. The square alone looked as if the time stood still.
+- A time right after the client is understood too: "Rossi: from 9:30 call", "Rossi: 45m call".
+
 ## 0.6.8
 
 ### New

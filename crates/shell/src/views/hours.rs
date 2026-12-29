@@ -15,6 +15,10 @@ pub fn short(secs: i64) -> String {
     let m = secs.max(0) / 60;
     format!("{}:{:02}", m / 60, m % 60)
 }
+/// `1:24:05`: that it goes on can be seen.
+fn exact(secs: i64) -> String {
+    format!("{}:{:02}", short(secs), secs.max(0) % 60)
+}
 /// `Client · what`.
 pub fn title(w: &Work) -> String {
     let client = if w.client.is_empty() { tr("To be assigned") } else { &w.client };
@@ -93,14 +97,17 @@ pub fn body(ui: &mut Ui) {
         s.tip = Some(tr("Change").into());
         r.cut_left(8.0);
         ui.icon_button(r.cut_right(30.0).center(26.0, 26.0), g::CLOSE, tr("Delete"), Act::WorkDelete(which));
-        let b = r.cut_right(30.0).center(26.0, 26.0);
         if runs {
-            ui.icon_button(b, g::STOP, tr("Stop"), Act::WorkStop);
+            // In words: a sign alone looks as if the time stood still.
+            let wide = ui.p.measure(tr("Stop"), 13.0, 600).ceil() + 26.0;
+            ui.button(r.cut_right(wide).center(wide, 26.0), None, tr("Stop"), Kind::Primary, Act::WorkStop);
+            r.cut_right(10.0);
+            ui.right(&exact(w.secs()), r.cut_right(62.0), 13.0, 600, c.accent);
         } else {
-            ui.icon_button(b, g::PLAY, tr("Go on with it"), Act::WorkAgain(which));
+            ui.icon_button(r.cut_right(30.0).center(26.0, 26.0), g::PLAY, tr("Go on with it"), Act::WorkAgain(which)).tip = Some(tr("Go on with it").into());
+            r.cut_right(4.0);
+            ui.right(&short(w.secs()), r.cut_right(46.0), 13.0, 600, c.text);
         }
-        r.cut_right(4.0);
-        ui.right(&short(w.secs()), r.cut_right(46.0), 13.0, 600, if runs { c.accent } else { c.text });
         r.cut_right(10.0);
         let at = |t| st.clock(minutes(t));
         let when = if runs { tr("from {}").replace("{}", &at(w.start)) } else { format!("{}–{}", at(w.start), at(w.end)) };

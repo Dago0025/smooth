@@ -96,9 +96,10 @@ fn length(t: &str) -> Option<i64> {
 fn time(words: &[&str]) -> Option<When> {
     let from = |w: &str| ["dalle", "since", "from", "od"].contains(&w.to_lowercase().as_str());
     let to = |w: &str| ["-", "alle", "to", "till", "until", "do"].contains(&w.to_lowercase().as_str());
-    match words {
+    let words: Vec<&str> = words.iter().map(|w| w.trim_end_matches(',')).collect();
+    match words[..] {
         [f, a, t, b] if from(f) && to(t) => between(a, b, true),
-        [a, t, b] if *t == "-" => between(a, b, false),
+        [a, t, b] if t == "-" => between(a, b, false),
         [f, a] if from(f) => match a.split_once('-') {
             Some((a, b)) => between(a, b, true),
             None => hour(a).map(|h| When::Since(h.0)),
@@ -109,7 +110,7 @@ fn time(words: &[&str]) -> Option<When> {
     .or_else(|| length(&words.join(" ")).map(When::For))
 }
 
-/// `Rossi: call about the site 45m`. The time stands at the end or at the beginning. Before the colon is whose work it is; one of
+/// `Rossi: call about the site 45m`. The time stands at the end, at the beginning, or right after the client. Before the colon is whose work it is; one of
 /// the `known` needs no colon.
 pub fn parse(text: &str, known: &[String]) -> Line {
     let text = text.replace(['–', '—'], "-");
@@ -131,7 +132,14 @@ pub fn parse(text: &str, known: &[String]) -> Line {
     let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
     let line = |client: &str, note: &str| {
         let client = known.iter().find(|k| same(k, client)).map_or(client, |k| k);
-        Line { client: client.to_string(), note: note.trim_start_matches([',', '-', ' ']).to_string(), when }
+        let mut words: Vec<&str> = note.trim_start_matches([',', '-', ' ']).split(' ').collect();
+        let mut when = when;
+        // "Rossi: from 9:30 call"
+        if let Some((n, t)) = (1..=words.len().min(4)).rev().filter(|_| when == When::Open).find_map(|n| Some((n, time(&words[..n])?))) {
+            when = t;
+            words.drain(..n);
+        }
+        Line { client: client.to_string(), note: words.join(" ").trim_start_matches([',', '-', ' ']).to_string(), when }
     };
     if let Some((client, note)) = rest.split_once(':').filter(|(c, n)| !c.trim().is_empty() && !n.starts_with("//") && !n.starts_with(|c: char| c.is_ascii_digit())) {
         return line(client.trim(), note.trim());
@@ -371,6 +379,10 @@ mod tests {
             assert_eq!(p(&format!("{s} Rossi: call")), is("Rossi", "call", When::Between(540, 630)), "{s}");
         }
         assert_eq!(p("Rossi call dalle 9:30"), is("Rossi", "call", When::Since(570)));
+        for s in ["Rossi: dalle 12:54 new site", "Rossi dalle 12:54 new site", "Rossi: dalle 12:54, new site"] {
+            assert_eq!(p(s), is("Rossi", "new site", When::Since(774)), "{s}");
+        }
+        assert_eq!((p("Rossi: 45m call"), p("Rossi 9-10 call")), (is("Rossi", "call", When::For(2700)), is("Rossi", "call", When::Between(540, 600))));
         assert_eq!(p("14-15"), is("", "", When::Between(840, 900)));
     }
     #[test]
