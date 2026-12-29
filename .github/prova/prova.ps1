@@ -88,19 +88,8 @@ function Misure { $o = @(); foreach ($n in @('Ore', 'Impostazioni rapide', 'Star
 
 # Il file di prima, con una sola cosa in corso
 Set-Content -Encoding ascii "$home2\hours.json" "{`"running`":{`"client`":`"Rossi`",`"note`":`"di prima`",`"start`":$((Ora) - 1200),`"end`":$((Ora) - 60)},`"done`":[{`"client`":`"Rossi`",`"note`":`"gia fatto`",`"start`":$((Ora) - 5000),`"end`":$((Ora) - 3000)}]}"
-Evento 20
-Start-Process $exe; Start-Sleep 9; Shot 'a alone'
-Say "lista: file c'e' ancora $(Test-Path $home2\clients.txt); $((Select-String -Path $home2\config.toml -Pattern 'Cliente 60|Caff|Bianchi' -Encoding utf8 | % Line) -join ' ')"
-Hit 'Ore'; Shot 'b in corso da prima'; Say "letto: $(Log)"
-[System.Windows.Forms.SendKeys]::SendWait('@'); Start-Sleep 1; Shot 'c chiocciola'
-[System.Windows.Forms.SendKeys]::SendWait('ros'); Start-Sleep 1; Shot 'd ros'
-[N]::Key(40, $false, $false); Start-Sleep -m 500; Shot 'd2 giu'; [N]::Key(9, $false, $false); Start-Sleep -m 500; Shot 'd3 tab'; Riga 'sito'
-Riga '@verdi srl call con Marco'; Riga 'aiuto @nero 30m'; Shot 'e tre insieme'; Say "tre: $(Log)"
-Start-Sleep 65; Hit 'Ferma'; Shot 'f una fermata'; Say "una fermata: $(Log)"
-[N]::Key(27, $false, $false); Start-Sleep 2; Shot 'g barra'
-Get-Process smooth -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1
-Evento 2; Start-Process $exe; Start-Sleep 8; Shot 'h due minuti prima'; Start-Sleep 125; Shot 'i iniziato'
-Get-Process smooth -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 1
-Evento 45; Start-Process $exe; Start-Sleep 8; Shot 'l 45 minuti prima'
-Say "crash: $(Test-Path $home2\crash.txt)"; if (Test-Path $home2\crash.txt) { Copy-Item $home2\crash.txt esiti }
+Evento 1
+Start-Process $exe; Start-Sleep 9; Shot 'a un minuto prima'
+Hit 'Ore'; Shot 'b scheda'; Riga 'aiuto @nero 30m'; Riga '@Nuovo: call 20m'; Shot 'c righe'; [N]::Key(27, $false, $false); Start-Sleep 125; Shot 'd iniziato'
+Say "crash: $(Test-Path $home2\crash.txt)"
 Get-Process smooth -ErrorAction SilentlyContinue | Stop-Process -Force
