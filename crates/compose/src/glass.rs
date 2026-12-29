@@ -41,26 +41,40 @@ pub struct GlassStyle {
     pub backdrop: Backdrop,
     pub shadow: CompositionNineGridBrush,
     pub shadow_reach: f32,
+    /// The light around it when it is to be noticed, how far that goes, and the line along its edge.
+    halo: Option<(CompositionNineGridBrush, f32, Color, f32)>,
 }
 
 impl GlassStyle {
     /// `corner`: how round what stands on the shadow is, about.
     pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, corner: f32, strength: f32) -> Result<GlassStyle> {
         let (reach, corner) = ((34.0 * scale).round(), (corner * scale).round());
+        let shadow = Self::nine(gfx, reach, corner, |n| shadow_pixels(n, reach, corner, strength))?;
+        Ok(GlassStyle { backdrop, shadow, shadow_reach: reach, halo: None })
+    }
+    /// The same, for glass that can light up in this colour.
+    pub fn lit(mut self, gfx: &Rc<Gfx>, scale: f32, corner: f32, light: Color) -> Result<GlassStyle> {
+        let (reach, corner) = ((14.0 * scale).round(), (corner * scale).round());
+        let halo = Self::nine(gfx, reach, corner, |n| halo_pixels(n, reach, corner, light))?;
+        self.halo = Some((halo, reach, light, 1.5 * scale));
+        Ok(self)
+    }
+    fn nine(gfx: &Rc<Gfx>, reach: f32, corner: f32, pixels: impl Fn(u32) -> Vec<u8>) -> Result<CompositionNineGridBrush> {
         let inset = reach + corner;
         let n = (inset * 2.0) as u32 + 2;
-        let px = shadow_pixels(n, reach, corner, strength);
+        let px = pixels(n);
         let layer = gfx.layer()?;
         layer.paint(n as f32, n as f32, 1.0, |p| p.raw(n, n, &px))?;
         layer.stretch()?;
         let nine = gfx.compositor.CreateNineGridBrush()?;
         nine.SetInsets(inset)?;
         nine.SetSource(layer.brush())?;
-        Ok(GlassStyle { backdrop, shadow: nine, shadow_reach: reach })
+        Ok(nine)
     }
 }
 
-fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32) -> Vec<u8> {
+/// A colour around a rounded square, as strong as `at` says for each distance from its edge.
+fn around(n: u32, reach: f32, corner: f32, c: Color, at: impl Fn(f32) -> f32) -> Vec<u8> {
     let half = n as f32 / 2.0;
     let edge = half - reach;
     let mut out = Vec::with_capacity((n * n * 4) as usize);
@@ -68,15 +82,22 @@ fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32) -> Vec<u8> {
         for x in 0..n {
             let (px, py) = ((x as f32 + 0.5 - half).abs(), (y as f32 + 0.5 - half).abs());
             let (qx, qy) = (px - edge + corner, py - edge + corner);
-            let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - corner;
-            // A wide soft fall-off plus a tight contact shadow.
-            let soft = (1.0 - (d / reach + 0.12).clamp(0.0, 1.0)).powi(3) * 0.62;
-            let tight = (1.0 - (d / (reach * 0.22)).clamp(0.0, 1.0)).powi(2) * 0.30;
-            let a = ((soft + tight) * strength).clamp(0.0, 1.0);
-            out.extend_from_slice(&[0, 0, 0, (a * 255.0).round() as u8]);
+            let a = at(qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - corner).clamp(0.0, 1.0);
+            out.extend([c.b * a, c.g * a, c.r * a, a].map(|v| (v * 255.0).round() as u8));
         }
     }
     out
+}
+fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32) -> Vec<u8> {
+    around(n, reach, corner, Color::BLACK, |d| {
+        // A wide soft fall-off plus a tight contact shadow.
+        let soft = (1.0 - (d / reach + 0.12).clamp(0.0, 1.0)).powi(3) * 0.62;
+        let tight = (1.0 - (d / (reach * 0.22)).clamp(0.0, 1.0)).powi(2) * 0.30;
+        (soft + tight) * strength
+    })
+}
+fn halo_pixels(n: u32, reach: f32, corner: f32, light: Color) -> Vec<u8> {
+    around(n, reach, corner, light, |d| (1.0 - (d / reach).clamp(0.0, 1.0)).powi(2) * 0.6)
 }
 
 /// Where a piece of glass is, in physical pixels of its overlay. `ax`/`ay` say which point of it
@@ -107,6 +128,9 @@ pub struct Glass {
     fade_until: Cell<Option<Instant>>,
     /// Blurs what other glass of the same window shows underneath.
     frost: RefCell<Option<SpriteVisual>>,
+    /// The light around it and the line along its edge, once it has been lit.
+    halo: RefCell<Option<(SpriteVisual, ShapeVisual)>>,
+    lit: Cell<bool>,
 }
 
 const NAMES: [&HSTRING; 5] = [h!("px"), h!("py"), h!("w"), h!("h"), h!("r")];
@@ -182,6 +206,8 @@ impl Glass {
             lifted: Cell::new(0.0),
             fade_until: Cell::new(None),
             frost: RefCell::new(None),
+            halo: RefCell::new(None),
+            lit: Cell::new(false),
         })
     }
 
@@ -203,6 +229,7 @@ impl Glass {
     }
 
     pub fn style(&self, s: &GlassStyle, p: &Palette) -> Result<()> {
+        self.unlight()?;
         let c = &self.gfx.compositor;
         match &s.backdrop {
             Backdrop::Live => {
@@ -259,6 +286,54 @@ impl Glass {
         let r = s.shadow_reach;
         self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r}, g.py - g.h * g.ay - {r} + {}, 0)", (r * 0.18).round())))?)?;
         self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)
+    }
+
+    /// A light around it and along its edge, or none. The style has to have one.
+    pub fn light(&self, on: bool, s: &GlassStyle, time: Duration) -> Result<()> {
+        if self.lit.replace(on) == on {
+            return Ok(());
+        }
+        if on && self.halo.borrow().is_none() {
+            let Some((brush, reach, color, thick)) = &s.halo else { return Ok(()) };
+            let c = &self.gfx.compositor;
+            let glow = c.CreateSpriteVisual()?;
+            glow.SetBrush(brush)?;
+            glow.StartAnimation(h!("Offset"), &self.expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {reach}, g.py - g.h * g.ay - {reach}, 0)")))?)?;
+            glow.StartAnimation(h!("Size"), &self.expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", reach * 2.0, reach * 2.0)))?)?;
+            let edge = c.CreateShapeVisual()?;
+            edge.SetSize(self.rim.Size()?)?;
+            let (line, half) = (c.CreateRoundedRectangleGeometry()?, thick / 2.0);
+            line.StartAnimation(h!("Offset"), &self.expr(&HSTRING::from(format!("Vector2(g.px - g.w * g.ax + {half}, g.py - g.h * g.ay + {half})")))?)?;
+            line.StartAnimation(h!("Size"), &self.expr(&HSTRING::from(format!("Vector2(Max(g.w - {thick}, 0), Max(g.h - {thick}, 0))")))?)?;
+            line.StartAnimation(h!("CornerRadius"), &self.expr(&HSTRING::from(format!("Vector2(Min(g.r, g.h / 2) - {half}, Min(g.r, g.h / 2) - {half})")))?)?;
+            let shape = c.CreateSpriteShapeWithGeometry(&line)?;
+            shape.SetStrokeThickness(*thick)?;
+            shape.SetStrokeBrush(&c.CreateColorBrushWithColor(ui_color(*color))?)?;
+            edge.Shapes()?.Append(&shape)?;
+            let kids = self.root.Children()?;
+            kids.InsertAbove(&glow, &self.shadow)?;
+            kids.InsertAbove(&edge, &self.rim)?;
+            for v in [glow.cast::<Visual>()?, edge.cast()?] {
+                v.SetOpacity(0.0)?;
+            }
+            self.halo.replace(Some((glow, edge)));
+        }
+        if let Some((glow, edge)) = &*self.halo.borrow() {
+            for v in [glow.cast::<Visual>()?, edge.cast()?] {
+                fade(&v, None, if on { 1.0 } else { 0.0 }, time, Duration::ZERO)?;
+            }
+        }
+        Ok(())
+    }
+    /// The light has another colour or shape now; it goes out until `light` is called again.
+    fn unlight(&self) -> Result<()> {
+        self.lit.set(false);
+        if let Some((glow, edge)) = self.halo.take() {
+            let kids = self.root.Children()?;
+            kids.Remove(&glow)?;
+            kids.Remove(&edge)?;
+        }
+        Ok(())
     }
 
     pub fn resize_overlay(&self, w: f32, h: f32) -> Result<()> {

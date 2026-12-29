@@ -1,9 +1,10 @@
 //! The log of what is being worked on: what a click or a line does to it. What a line means is decided in `core/hours.rs`.
 use crate::acts::At;
-use crate::app::{App, Tick};
+use crate::app::{file, App, Tick};
 use crate::state::*;
 use crate::views::topic;
-use smooth_core::date::{minutes, Date};
+use smooth_core::config::Config;
+use smooth_core::date::minutes;
 use smooth_core::edit::TextBox;
 use smooth_core::hours::{self, Problem, Which};
 use smooth_core::i18n::{plural, tr};
@@ -11,6 +12,17 @@ use smooth_platform::util;
 
 /// Not touched for so many seconds, the computer is on its own.
 const ALONE: u32 = 300;
+
+/// A list of clients put next to the settings goes into them, once.
+pub fn take_list(cfg: &mut Config) {
+    let list = file("clients.txt");
+    let Ok(text) = std::fs::read_to_string(&list) else { return };
+    cfg.hours.clients.extend(hours::names(&text));
+    cfg.repair();
+    if cfg.save(&file("config.toml")).is_ok() {
+        let _ = std::fs::remove_file(list);
+    }
+}
 
 impl App {
     /// The home panel at one of its tabs; if that is what is on show, it closes. `true`: it is open now.
@@ -60,19 +72,21 @@ impl App {
                 self.forget_line();
                 self.hours_changed();
             }
-            Err(Problem::What) => self.say(tr("What was it?"), tr("As in “Client: call 45m”")),
+            Err(Problem::What) => self.say(tr("What was it?"), tr("As in “@client call 45m”")),
             Err(Problem::Time) => self.say(tr("When was it?"), tr("Add how long, as in 45m or 9-10:30")),
         }
     }
-    /// A click on a name: on its own it starts at once, with something typed it goes in front of that.
+    /// This is the one meant by `@` and what follows it.
     pub fn work_for(&mut self, name: &str) {
-        let text = self.st.draft(Field::Work).to_string();
-        let (line, whole) = hours::choose(&text, name);
+        let line = hours::named(self.st.draft(Field::Work), name);
         self.write_work(&line);
-        // On another day a name alone says too little.
-        if whole || text.trim().is_empty() && self.st.day == Date::of(util::local_now()) {
-            self.take_line();
-        }
+        self.st.named = 0;
+    }
+    /// Another one of the names on offer.
+    pub fn next_name(&mut self, up: bool) {
+        let n = self.st.names().len().max(1);
+        self.st.named = (self.st.named + if up { n - 1 } else { 1 }) % n;
+        self.dirty |= topic::EDIT;
     }
     pub fn work_again(&mut self, w: Which) {
         self.st.now = util::local_now();
@@ -81,10 +95,10 @@ impl App {
         self.st.day = self.st.today();
         self.hours_changed();
     }
-    pub fn work_stop(&mut self) {
+    pub fn work_stop(&mut self, w: Which) {
         self.st.now = util::local_now();
         self.forget_line();
-        self.st.log.stop(self.st.now);
+        self.st.log.stop(w, self.st.now);
         self.hours_changed();
     }
     pub fn work_delete(&mut self, w: Which) {
@@ -95,7 +109,7 @@ impl App {
     }
     /// Back into the field with it, to put it right.
     pub fn work_edit(&mut self, w: Which) {
-        let Some(line) = self.st.log.get(w).map(|x| x.line(w == Which::Running)) else { return };
+        let Some(line) = self.st.log.get(w).map(|x| x.line(matches!(w, Which::Running(_)))) else { return };
         self.write_work(&line);
         self.st.fixing = Some(w);
         self.dirty |= topic::LISTS;
@@ -109,13 +123,13 @@ impl App {
         }
     }
     pub fn add_clients(&mut self, text: &str) {
-        let new: Vec<String> = text.split([',', ';']).map(|c| c.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|c| !c.is_empty()).collect();
+        let new = hours::names(text);
         self.set(|c| c.hours.clients.extend(new));
     }
 
     /// Once a minute. While nobody is there the time is not theirs.
     pub fn work_goes_on(&mut self) {
-        if self.st.log.running.is_none() || util::idle_seconds() > ALONE {
+        if self.st.log.running.is_empty() || util::idle_seconds() > ALONE {
             return;
         }
         if let Some(at) = self.st.log.seen(self.st.now) {

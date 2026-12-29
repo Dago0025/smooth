@@ -324,6 +324,8 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
             l.toggle(tr("Chats apart"), "WhatsApp, Telegram, Google Chat, Google Meet", cfg.home.chats, |c| c.home.chats ^= true);
             l.toggle(tr("Calendar"), "", cfg.home.calendar, |c| c.home.calendar ^= true);
+            l.section(tr("Focus"));
+            l.pick(tr("Length"), "", picks!(cfg.home.focus_minutes, home.focus_minutes; "15" => 15, "25" => 25, "45" => 45, "60" => 60, "90" => 90));
             if cfg.home.hours {
                 l.section(tr("Hours"));
                 l.pick(tr("Round to"), tr("In the table you copy, for each client and day"), picks!(cfg.hours.step, hours.step; "1 min" => 1, "15 min" => 15, "30 min" => 30));
@@ -341,8 +343,6 @@ fn rows(l: &mut List, p: Page) {
                 }
                 l.field(tr("Add a client"), tr("Several at once with commas between them"), Field::Client, tr("Name"));
             }
-            l.section(tr("Focus"));
-            l.pick(tr("Length"), "", picks!(cfg.home.focus_minutes, home.focus_minutes; "15" => 15, "25" => 25, "45" => 45, "60" => 60, "90" => 90));
         }
         Page::Search => {
             l.section(tr("Search"));

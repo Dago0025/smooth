@@ -39,7 +39,7 @@ the home panel:
 
 - player with seeking, timer and focus mode;
 - to-do list, notifications, calendar. “Dentist at 3 pm tomorrow” is enough to add an event.
-- hours for the timesheet: “Rossi: call” starts the time, “Rossi: site 9-10:30” notes what is done, and a click copies the day or the week as a table.
+- hours for the timesheet: “@Rossi call” starts the time, “@Rossi site 9-10:30” notes what is done, and a click copies the day or the week as a table.
 
 **Google Calendar** can be connected with one or several accounts: every calendar in its colour, new events straight into the one you
 choose, and a button to join when an event has a Meet, Zoom or Teams address, also in the pill shortly before it starts.

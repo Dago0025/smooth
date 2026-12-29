@@ -862,8 +862,13 @@ impl App {
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),
             Field::FolderApps => self.dirty |= topic::VIEW,
-            // Nothing is left of the line that was to be changed.
-            Field::Work if self.st.draft(f).is_empty() => self.forget_line(),
+            Field::Work => {
+                self.st.named = 0;
+                // Nothing is left of the line that was to be changed.
+                if self.st.draft(f).is_empty() {
+                    self.forget_line();
+                }
+            }
             _ => {}
         }
     }
@@ -907,6 +912,14 @@ impl App {
                 return;
             }
             _ if self.clips_key(k, ctrl) => return,
+            VK_UP | VK_DOWN | VK_TAB | VK_RETURN if !menu && self.focus.is_none() && !self.st.names().is_empty() => {
+                if matches!(k, VK_UP | VK_DOWN) {
+                    self.next_name(k == VK_UP);
+                } else if let Some(name) = self.st.names().get(self.st.named) {
+                    self.work_for(name);
+                }
+                return;
+            }
             VK_TAB => return self.step(if shift { -1 } else { 1 }),
             VK_UP | VK_DOWN if menu => return self.step(if k == VK_UP { -1 } else { 1 }),
             VK_UP | VK_DOWN if searching && self.focus.is_none() => {

@@ -247,7 +247,7 @@ impl App {
             }
             Act::Hours => self.show_hours(at),
             Act::WorkFor(name) => self.work_for(&name),
-            Act::WorkStop => self.work_stop(),
+            Act::WorkStop(w) => self.work_stop(w),
             Act::WorkAgain(w) => self.work_again(w),
             Act::WorkEdit(w) => self.work_edit(w),
             Act::WorkDelete(w) => self.work_delete(w),

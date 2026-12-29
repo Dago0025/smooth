@@ -659,12 +659,16 @@ fn bell(f: &mut Flow, st: &State) {
 }
 /// The clock of what is being worked on. The bar shows only for how long; for whom is in the bubble.
 fn work(f: &mut Flow, st: &State) {
-    let on = st.log.running.as_ref();
-    if !st.cfg.home.hours || !beside(st, on.is_some()) {
+    let on = &st.log.running;
+    if !st.cfg.home.hours || !beside(st, !on.is_empty()) {
         return;
     }
-    let time = on.map(|w| super::hours::short(st.now - w.start));
-    let says = on.map_or(tr("Write down what you are doing").into(), super::hours::title);
+    // Of several, how many, and the time of the first.
+    let time = on.first().map(|w| super::hours::short(st.now - w.start)).map(|t| if on.len() > 1 { format!("{} · {t}", on.len()) } else { t });
+    let says = match on.len() {
+        0 => tr("Write down what you are doing").into(),
+        _ => on.iter().map(super::hours::title).collect::<Vec<_>>().join(", "),
+    };
     badge(f, st, g::CLOCK, time.as_deref(), tr("Hours"), says, Act::Hours);
 }
 
@@ -934,7 +938,7 @@ mod tests {
         let same = |st: &State| assert_eq!(size(st, &sh, ctx, Island::Pill).1, size(st, &sh, ctx, Island::Status).1, "{:?}", st.pill());
         same(&st);
         let quiet = size(&st, &sh, ctx, Island::Pill).0;
-        st.log.running = Some(smooth_core::hours::Work { client: "Rossi".into(), start: st.now - 5000, end: st.now, ..Default::default() });
+        st.log.running = vec![smooth_core::hours::Work { client: "Rossi".into(), start: st.now - 5000, end: st.now, ..Default::default() }];
         assert!(size(&st, &sh, ctx, Island::Pill).0 > quiet, "it says for how long");
         let until = Instant::now() + Duration::from_secs(60);
         st.toast = Some(Toast {

@@ -3,6 +3,20 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.10
+
+### New
+
+- In the half hour before an event, until it begins, the pill that announces it has a soft glow and an edge in the accent colour. For that time it comes before
+  playing music.
+
+### Better
+
+- *Hours*: several things can run at once. Something new no longer ends what ran before; each has its own *Stop*, and each counts its whole time. The
+  pill shows how many there are and the time of the first.
+- *Hours*: `@` and a few letters call a client by name, anywhere in the line: "@har" and Enter or Tab, arrows for another one. This takes the place of the
+  buttons above the field. A list of clients, one on each line, is taken in at the next start if it is put into `%LOCALAPPDATA%\Smooth\clients.txt`.
+
 ## 0.6.9
 
 ### Better

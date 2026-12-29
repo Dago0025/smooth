@@ -220,9 +220,9 @@ pub enum Act {
     Chats,
     /// The same with the hours.
     Hours,
-    /// Work for this client, from now on or as it says in the field.
+    /// The client meant by the `@` in the field.
     WorkFor(String),
-    WorkStop,
+    WorkStop(Which),
     WorkAgain(Which),
     WorkEdit(Which),
     WorkDelete(Which),
@@ -529,6 +529,8 @@ pub struct State {
     /// What was worked on, and which line of it is in the field to be changed.
     pub log: Log,
     pub fixing: Option<Which>,
+    /// Which of the names on offer after an `@` is chosen.
+    pub named: usize,
     pub stash: Stash,
     pub screen: ScreenTime,
     pub accounts: Vec<Plan>,
@@ -630,6 +632,7 @@ impl State {
             tasks_of_google: Default::default(),
             log: Default::default(),
             fixing: None,
+            named: 0,
             stash: Default::default(),
             screen: Default::default(),
             accounts: vec![],
@@ -805,6 +808,9 @@ impl State {
             Pill::Code
         } else if self.timer.is_some() {
             Pill::Timer
+        } else if let Some((start, title)) = self.next_event().filter(|e| self.near(e.0)) {
+            // Music has to stand back for it.
+            Pill::Next(start, title.into())
         } else if self.track.as_ref().is_some_and(|t| t.playing) {
             Pill::Media
         } else if let Some((start, title)) = self.next_event() {
@@ -834,6 +840,14 @@ impl State {
     /// Does a program want the user?
     pub fn alert(&self, t: &Task) -> bool {
         t.windows.iter().any(|w| self.attention.contains(w)) || !t.windows.is_empty() && self.t3().is_some_and(|a| a.id == t.id) && self.agents.iter().flatten().any(|a| a.phase.waits())
+    }
+    /// In the last half hour before something begins, until it does.
+    fn near(&self, start: i64) -> bool {
+        (self.now + 1..=self.now + 1800).contains(&start)
+    }
+    /// Whether the pill shows something that is about to begin.
+    pub fn soon(&self) -> bool {
+        matches!(self.pill(), Pill::Next(start, _) if self.near(start))
     }
     /// The first event starting within the hour, own ones included.
     fn next_event(&self) -> Option<(i64, &str)> {
@@ -917,6 +931,13 @@ impl State {
     pub fn clients(&self) -> Vec<String> {
         self.log.known(&self.cfg.hours.clients)
     }
+    /// The names on offer while one is called with `@`.
+    pub fn names(&self) -> Vec<String> {
+        if self.field != Some(Field::Work) {
+            return vec![];
+        }
+        smooth_core::hours::meant(self.draft(Field::Work), &self.clients())
+    }
     /// The day on show, or its week: where it begins and how many days it has.
     pub fn work_span(&self, week: bool) -> (Date, i64) {
         if week {
@@ -988,6 +1009,36 @@ mod tests {
         st.now = d.at(23 * 60 + 30);
         st.own = vec![own("Birthday", d.add(1).at(0))];
         assert_eq!(st.next_event(), None);
+    }
+    #[test]
+    fn the_pill_glows_in_the_half_hour_before() {
+        let mut st = State::new(Config::default(), os::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None });
+        let d = Date::new(2026, 12, 24);
+        st.own = vec![OwnEvent { title: "Dentist".into(), start: d.at(15 * 60) }];
+        for (m, glows, shown) in
+            [(13 * 60 + 50, false, false), (14 * 60 + 29, false, true), (14 * 60 + 30, true, true), (14 * 60 + 59, true, true), (15 * 60, false, true), (15 * 60 + 6, false, false)]
+        {
+            st.now = d.at(m);
+            assert_eq!((st.soon(), matches!(st.pill(), Pill::Next(..))), (glows, shown), "{m}");
+        }
+        st.track = Some(os::media::Track {
+            app: String::new(),
+            title: "Song".into(),
+            artist: String::new(),
+            cover: None,
+            playing: true,
+            position: 0.0,
+            duration: 200.0,
+            at: Instant::now(),
+            can_next: false,
+            can_prev: false,
+            can_seek: false,
+            sources: 1,
+        });
+        for (m, glows) in [(14 * 60 + 20, false), (14 * 60 + 40, true), (15 * 60 + 1, false)] {
+            st.now = d.at(m);
+            assert_eq!((st.soon(), st.pill() == Pill::Media), (glows, !glows), "{m}");
+        }
     }
     #[test]
     fn the_bell_counts_only_what_its_tab_has() {
