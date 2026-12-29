@@ -1,0 +1,27 @@
+name: prova avvio
+on:
+  push:
+    branches: [prova/avvio]
+permissions:
+  contents: write
+jobs:
+  prova:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update; rustup default stable; rustup component add clippy rustfmt
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: prova-${{ hashFiles('Cargo.lock') }}
+      - run: cargo build --profile fast --locked -p smooth-shell; cargo build --profile fast --locked -p smooth-platform --example probe
+      - shell: powershell
+        run: powershell -ExecutionPolicy Bypass -File .github/prova/prova.ps1
+        continue-on-error: true
+      - shell: bash
+        run: |
+          git config user.name prova; git config user.email prova@localhost
+          git checkout --orphan prova/esiti; git rm -rfq --cached .; git add -f esiti; git commit -qm esiti; git push -f origin prova/esiti
