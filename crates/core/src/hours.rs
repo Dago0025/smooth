@@ -99,7 +99,7 @@ fn time(words: &[&str]) -> Option<When> {
     let words: Vec<&str> = words.iter().map(|w| w.trim_end_matches(',')).collect();
     match words[..] {
         [f, a, t, b] if from(f) && to(t) => between(a, b, true),
-        [a, t, b] if t == "-" => between(a, b, false),
+        [a, "-", b] => between(a, b, false),
         [f, a] if from(f) => match a.split_once('-') {
             Some((a, b)) => between(a, b, true),
             None => hour(a).map(|h| When::Since(h.0)),
