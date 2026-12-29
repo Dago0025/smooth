@@ -33,7 +33,8 @@ three speeds.
 **The pill** in the middle shows what matters now: the music with a live sound wave, a running timer, the next event, a
 notification, a volume change, a microphone or camera in use, a login code to copy. With nothing urgent it tells the next event of today, how many tasks are
 open, or what sort of thing you copied last. A click then opens what you copied; files dropped on the pill go there too, ready to be dragged
-out again into any program. The clock opens the home panel:
+out again into any program. A bell at its end counts the messages that wait from WhatsApp, Telegram, Google Chat and Meet, and opens them. The clock opens
+the home panel:
 
 - player with seeking, timer and focus mode;
 - to-do list, notifications, calendar. “Dentist at 3 pm tomorrow” is enough to add an event.
@@ -67,7 +68,8 @@ this pace. The numbers come from what other programs keep on your computer: [T3 
 permission, and a click opens that thread. Off until you switch it on under *Notifications*.
 
 **Quick settings** hold Wi-Fi, Bluetooth, sound output, a volume for every app, brightness (external monitors too), power
-mode, colour picker, night light, and the icons other programs keep in the notification area.
+mode, colour picker, night light, and the icons other programs keep in the notification area. *Power* can also shut the computer down
+at a time: “23:30”, or “45 min”. The last minute is counted in the pill, where it can still be called off.
 
 ![Light theme: weather, home panel and Start](docs/images/light.jpg)
 

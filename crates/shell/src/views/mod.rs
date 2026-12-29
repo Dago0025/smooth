@@ -140,6 +140,7 @@ pub fn key(st: &State, w: &What) -> Key {
                 Pill::Shot => format!("s{}", st.shot.map_or(0, |s| s.id)),
                 Pill::Toast => st.toast.as_ref().map_or(String::new(), |t| format!("t{}{}", t.note.id, t.note.title)),
                 Pill::Idle => format!("{:?}", st.rest()),
+                Pill::Off(_) => "off".into(),
                 p => format!("{p:?}"),
             },
             String::new(),

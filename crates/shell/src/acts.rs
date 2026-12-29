@@ -9,6 +9,7 @@ use smooth_core::config::Folder;
 use smooth_core::edit::TextBox;
 use smooth_core::i18n::tr;
 use smooth_core::removal::Remove;
+use smooth_core::shutdown::Plan;
 use smooth_core::stash::StashKind;
 use smooth_core::store::{OwnEvent, Todo};
 use smooth_core::{quickadd, Rect};
@@ -226,10 +227,29 @@ impl App {
                 self.dirty |= topic::TIMER;
             }
 
+            Act::OffIn(secs) => {
+                let now = util::local_now();
+                self.plan_off(Some(Plan::new(now + secs, now)));
+            }
+            Act::OffLater(secs) => {
+                let now = util::local_now();
+                self.plan_off(self.st.off.map(|p| p.later(secs, now)));
+            }
+            Act::OffNever => self.plan_off(None),
+
             Act::Tab(t) => {
                 self.set_field(None);
                 self.st.tab = t;
                 self.dirty |= topic::VIEW;
+            }
+            Act::Chats => {
+                let there = self.is_open(&What::Home, at.monitor) && !self.soft;
+                if there && self.st.tab == Tab::Chats && !self.st.whole_day {
+                    self.close(true)
+                } else {
+                    (self.st.tab, self.st.whole_day) = (Tab::Chats, false);
+                    self.open(What::Home, Some(at.monitor), None)
+                }
             }
             Act::Paste(id) => self.paste(id),
             Act::StashCopy(id) => self.copy_item(id),
@@ -660,6 +680,17 @@ impl App {
                     clear(self);
                     self.set_field(None);
                     self.timer(s, false);
+                }
+            }
+            Field::Off => {
+                let now = util::local_now();
+                if let Some(at) = quickadd::moment(&text, now) {
+                    clear(self);
+                    self.set_field(None);
+                    self.plan_off(Some(Plan::new(at, now)));
+                } else if !text.is_empty() {
+                    let hint = tr("At {}, or in 45 min…").replace("{}", &self.st.clock(23 * 60 + 30));
+                    self.say(tr("That is not a time"), &hint);
                 }
             }
             Field::WifiPassword => {

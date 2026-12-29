@@ -10,6 +10,8 @@ use std::rc::Rc;
 const W: f32 = 384.0;
 const PAD: f32 = 16.0;
 const TRAY_COLS: usize = 8;
+/// The part about switching off at a time. It is as high with a plan as without.
+const OFF: f32 = 28.0 + 84.0 + 12.0;
 
 fn tray(st: &State) -> Vec<usize> {
     st.tray.iter().enumerate().filter(|(_, i)| i.available()).map(|(i, _)| i).collect()
@@ -60,7 +62,7 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
         Quick::Wifi | Quick::Bluetooth => 440.0,
         Quick::Tray => (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0),
         Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)).min(620.0),
-        Quick::Power => PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
+        Quick::Power => PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + OFF + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
     };
     (W, h.min(crate::layout::room(ctx)))
 }
@@ -185,6 +187,8 @@ fn main(ui: &mut Ui, mut a: Rect) {
         Some(Act::Open(What::Quick(Quick::Sound))),
     );
     let plan = st.mode.map(mode_name).or(st.plans.iter().find(|p| p.active).map(|p| p.name.as_str())).unwrap_or("");
+    let planned = st.off.map(|p| tr("Off at {}").replace("{}", &st.clock(smooth_core::date::minutes(p.at + 30))));
+    let plan = planned.as_deref().unwrap_or(plan);
     let saver = st.battery.is_some_and(|b| b.saver) || st.mode == Some(Mode::Efficiency);
     wide(ui, row[1], if saver { g::LEAF } else { g::SPEED }, tr("Power"), plan, saver, Act::Open(What::Quick(Quick::Power)), Some(Act::Open(What::Quick(Quick::Power))));
     a.cut_top(12.0);
@@ -337,6 +341,7 @@ fn power(ui: &mut Ui, mut a: Rect) {
         };
         ui.text(&sub, rect(r.x, r.cy() + 2.0, r.w, 18.0), 12.5, 400, c.dim);
     }
+    off(ui, a.cut_top(OFF));
     if let Some(m) = st.mode {
         ui.text(tr("Mode"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
         let items: Vec<_> = [Mode::Efficiency, Mode::Balanced, Mode::Performance].into_iter().map(|x| (mode_name(x).to_string(), x == m, Act::Mode(x))).collect();
@@ -350,6 +355,42 @@ fn power(ui: &mut Ui, mut a: Rect) {
     }
     a.cut_top(8.0);
     ui.button(a.cut_top(36.0), Some(g::SETTINGS), tr("Power and battery in Windows"), Kind::Normal, Act::Url("ms-settings:powersleep".into()));
+}
+
+/// When the computer is switched off: a time to choose, or the one that was chosen.
+fn off(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    ui.text(tr("Scheduled shutdown"), a.cut_top(28.0).inset(4.0, 0.0), 12.5, 600, c.dim);
+    let mut a = a.cut_top(84.0);
+    let Some(p) = st.off else {
+        let at = tr("At {}, or in 45 min…").replace("{}", &st.clock(23 * 60 + 30));
+        ui.field(a.cut_top(40.0), Field::Off, &at, Some(g::TIMER), 13.0);
+        a.cut_top(8.0);
+        for (r, secs) in a.columns(4, 6.0).into_iter().zip([1800, 3600, 7200, 10800]) {
+            let label = smooth_core::i18n::span(secs);
+            // `1h 0m` is just `1h`.
+            let label = if secs % 3600 == 0 { label.split(' ').next().unwrap_or(&label) } else { &label };
+            ui.button(r, None, label, Kind::Normal, Act::OffIn(secs)).label = format!("{}: {}", tr("Scheduled shutdown"), tr("in {}").replace("{}", label));
+        }
+        return;
+    };
+    ui.p.fill(a, 17.0, c.accent.alpha(0.24));
+    let mut a = a.inset(14.0, 0.0);
+    let i = a.cut_left(40.0).center(40.0, 40.0);
+    ui.p.circle(i.cx(), i.cy(), 20.0, c.accent);
+    ui.p.icon(g::POWER, i, 17.0, c.on_accent);
+    a.cut_left(12.0);
+    let label = tr("Cancel");
+    let w = ui.p.measure(label, 13.0, 600).ceil() + 26.0;
+    let mut b = a.cut_right(w.max(74.0));
+    b = rect(b.x, b.cy() - 34.0, b.w, 68.0);
+    ui.button(b.cut_top(31.0), None, label, Kind::Primary, Act::OffNever);
+    ui.button(b.cut_bottom(31.0), None, "+15 min", Kind::Normal, Act::OffLater(900));
+    a.cut_right(10.0);
+    let left = p.at - smooth_platform::util::local_now();
+    // To the nearest minute: "in half an hour" is seldom asked for on the full one.
+    ui.text(&st.clock(smooth_core::date::minutes(p.at + 30)), rect(a.x, a.cy() - 23.0, a.w, 26.0), 20.0, 600, c.text);
+    ui.text(&tr("in {}").replace("{}", &smooth_core::i18n::span(left.max(1))), rect(a.x, a.cy() + 4.0, a.w, 18.0), 12.5, 400, c.dim);
 }
 
 fn choice(ui: &mut Ui, r: Rect, label: &str, on: bool, act: Act) {

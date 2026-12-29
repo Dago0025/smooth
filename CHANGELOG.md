@@ -3,6 +3,17 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.7
+
+### New
+
+- A bell in the pill, next to the greeting, for messages from WhatsApp, Telegram, Google Chat and Meet. It lights up with their number, and a click opens the
+  home panel at *Chats*. While the pill shows music, a timer or an event, it is there only if messages wait. It says how many, never who wrote or what. It
+  goes with *Chats apart* in the settings of the home panel.
+- Shut the computer down at a time: *Power* in the quick settings has a field for it, as in "23:30" or "45 min", and buttons for half an hour to three hours.
+  Five minutes before there is a word about it, and the last minute is counted in the pill, with *Cancel* and *+15 min*. A program with something unsaved can
+  still hold it up, as always. Until then the computer does not go to sleep by itself. If you send it to sleep and wake it up later, it is not shut down.
+
 ## 0.6.6
 
 ### New

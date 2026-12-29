@@ -142,6 +142,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
                 [a] => (format!("{}: {}", a.title, doing(a.phase)), Act::Agent(a.id.clone())),
                 _ => ("T3 Code".into(), st.t3().map_or(Act::Toggle(What::Home), |a| Act::App(a.id.clone()))),
             },
+            Pill::Off(_) => (tr("Scheduled shutdown").into(), Act::Open(What::Quick(Quick::Power))),
             Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
             Pill::Code => (format!("{}: {}", tr("Copy"), st.code.as_ref()?.digits), Act::CopyCode),
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
@@ -619,7 +620,47 @@ fn rest(f: &mut Flow, st: &State) {
     f.gap(18.0);
 }
 
+/// The bell for messages from chats, a button of its own in the pill. At rest it is always there; while the pill
+/// tells something else, only if there are some. Never who wrote or what, as everybody can see the bar.
+fn bell(f: &mut Flow, st: &State) {
+    let c = f.c;
+    let Some(n) = st.chats() else { return };
+    if match st.pill() {
+        Pill::Idle => false,
+        Pill::Media | Pill::Timer | Pill::Next(..) | Pill::Agents => n == 0,
+        _ => true,
+    } {
+        return;
+    }
+    f.gap(-6.0);
+    let from = f.x;
+    f.gap(8.0);
+    f.icon(g::BELL, 15.0, if n > 0 { c.accent } else { c.faint });
+    if n > 0 {
+        f.gap(5.0);
+        f.text(&if n > 99 { "99+".into() } else { n.to_string() }, 12.5, 600, c.text);
+    }
+    f.gap(8.0);
+    let r = rect(from, 7.0, f.x - from, f.h - 14.0);
+    if let Some(ui) = &mut f.ui {
+        let what = match n {
+            0 if st.notes_denied => tr("Windows is not sharing notifications").into(),
+            0 => tr("No messages").into(),
+            _ => plural(n as u64, "message", "messages"),
+        };
+        let s = ui.spot(r, tr("Chats"), within(st, r.h / 2.0), Act::Chats);
+        s.alt = Act::Open(What::Menu(Menu::Bar));
+        s.tip = Some(format!("{}: {what}", tr("Chats")));
+        s.detail = what;
+    }
+    f.gap(8.0);
+}
+
 fn pill(f: &mut Flow, st: &State) {
+    says(f, st);
+    bell(f, st);
+}
+fn says(f: &mut Flow, st: &State) {
     let c = f.c;
     match st.pill() {
         Pill::Idle => rest(f, st),
@@ -709,6 +750,23 @@ fn pill(f: &mut Flow, st: &State) {
                 ui.icon_button(r, gl, l, Act::TimerPause);
             });
             f.gap(8.0);
+        }
+        Pill::Off(left) => {
+            f.gap(17.0);
+            f.icon(g::POWER, 16.0, c.warn);
+            f.gap(10.0);
+            f.text(tr("Shutting down"), 13.0, 600, c.text);
+            f.gap(8.0);
+            f.sized(&countdown(left), &countdown(59), 15.0, 600, c.warn);
+            f.gap(14.0);
+            for (label, kind, act) in [("+15 min".to_string(), Kind::Normal, Act::OffLater(900)), (tr("Cancel").to_string(), Kind::Primary, Act::OffNever)] {
+                let w = f.sh.measure(&label, 13.0, 600, None).0.ceil() + 28.0;
+                f.add(w, |ui, r| {
+                    ui.button(r.center(w, 30.0), None, &label, kind, act);
+                });
+                f.gap(7.0);
+            }
+            f.gap(2.0);
         }
         Pill::Toast => {
             let Some(Toast { note: n, .. }) = &st.toast else { return };

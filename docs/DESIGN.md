@@ -260,6 +260,13 @@ which starts the bar and ends. The task is over then, and there is nothing left 
 
 That early, services of Windows may not answer yet. The threads for sound, media and notifications ask again for a minute (`util::patiently`).
 
+## Switching off at a time
+
+The rules are in `core/shutdown.rs`; the shell only does what a `Step` says. A plan is a time on the clock, not a span, so it survives a change of the clock
+and a sleep. It never goes off without its countdown having been shown, nor on a computer that was asleep at that moment. Smooth does it itself rather than
+with `shutdown /t`, which ends programs together with what is unsaved in them. The plan is kept in `shutdown.json` for the next copy after an update, and
+thrown away when Windows ends. While there is one, `SetThreadExecutionState` keeps the computer from falling asleep.
+
 ## Hiding
 
 What a screen shows of the bar is one of four things (`Side` in `shell/overlay.rs`): all of it, only the pill, only a panel in the middle
