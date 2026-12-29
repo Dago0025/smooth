@@ -11,6 +11,7 @@ pub mod edit;
 pub mod feeds;
 pub mod google;
 pub mod google_tasks;
+pub mod hours;
 pub mod i18n;
 pub mod ics;
 pub mod layout;

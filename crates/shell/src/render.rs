@@ -148,6 +148,22 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             st.google = google(false);
             What::Settings(Page::Feeds)
         }
+        "hours" | "hours-empty" | "hours-fix" | "hours-type" => {
+            work(st);
+            st.tab = Tab::Hours;
+            st.field = Some(Field::Work);
+            match name {
+                "hours-empty" => st.log = Default::default(),
+                "hours-fix" => {
+                    let w = smooth_core::hours::Which::Done(1);
+                    st.drafts.insert(Field::Work, TextBox::new(&st.log.get(w)?.line(false)));
+                    st.fixing = Some(w);
+                }
+                "hours-type" => drop(st.drafts.insert(Field::Work, TextBox::new("har"))),
+                _ => {}
+            }
+            What::Home
+        }
         "chats" => {
             st.tab = Tab::Chats;
             What::Home
@@ -320,6 +336,9 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                 if mode != "code" {
                     st.code = None;
                 }
+                if mode == "work" {
+                    work(st);
+                }
                 match mode {
                     "next" => st.events[0].start = st.now + 480,
                     // What it says at rest.
@@ -346,6 +365,23 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             _ => return None,
         },
     }])
+}
+
+/// A day of work for three clients.
+fn work(st: &mut State) {
+    use smooth_core::hours::{Log, Work};
+    let w = |client: &str, note: &str, from: i64, to: i64| Work { client: client.into(), note: note.into(), start: st.day.at(from), end: st.day.at(to) };
+    st.log = Log {
+        done: vec![
+            Work { start: st.day.add(-1).at(540), end: st.day.add(-1).at(900), ..w("Harbour Office", "Forms", 0, 0) },
+            w("Harbour Office", "New pages for the season", 540, 655),
+            w("Print shop", "Call about the catalogue", 660, 690),
+            w("", "Help with the printer on the second floor", 700, 715),
+            w("Garden Club", "Newsletter", 840, 905),
+        ],
+        running: Some(w("Print shop", "Corrections to the catalogue", 905, 989)),
+    };
+    st.cfg.hours.clients = vec!["Library".into(), "Museum of Clocks".into()];
 }
 
 /// Somebody has been copying for a while; the pictures are the ones Windows comes with.

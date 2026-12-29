@@ -33,11 +33,13 @@ three speeds.
 **The pill** in the middle shows what matters now: the music with a live sound wave, a running timer, the next event, a
 notification, a volume change, a microphone or camera in use, a login code to copy. With nothing urgent it tells the next event of today, how many tasks are
 open, or what sort of thing you copied last. A click then opens what you copied; files dropped on the pill go there too, ready to be dragged
-out again into any program. A bell at its end counts the messages that wait from WhatsApp, Telegram, Google Chat and Meet, and opens them. The clock opens
+out again into any program. A bell at its end counts the messages that wait from WhatsApp, Telegram, Google Chat and Meet, and opens them, and a small clock
+next to it starts and shows the time you work on something. The clock of the bar opens
 the home panel:
 
 - player with seeking, timer and focus mode;
 - to-do list, notifications, calendar. “Dentist at 3 pm tomorrow” is enough to add an event.
+- hours for the timesheet: “Rossi: call” starts the time, “Rossi: site 9-10:30” notes what is done, and a click copies the day or the week as a table.
 
 **Google Calendar** can be connected with one or several accounts: every calendar in its colour, new events straight into the one you
 choose, and a button to join when an event has a Meet, Zoom or Teams address, also in the pill shortly before it starts.

@@ -267,6 +267,19 @@ and a sleep. It never goes off without its countdown having been shown, nor on a
 with `shutdown /t`, which ends programs together with what is unsaved in them. The plan is kept in `shutdown.json` for the next copy after an update, and
 thrown away when Windows ends. While there is one, `SetThreadExecutionState` keeps the computer from falling asleep.
 
+## Hours
+
+`core/hours.rs` is the log for the timesheet: it understands a line, keeps one thing running at a time, and makes the table. `shell/hours.rs` does what is
+clicked, `views/hours.rs` is the tab. A line is `client: what`, with a length or two times at its beginning or end; a client who is known needs no colon.
+What cannot be told apart from ordinary words stays a word ("phase 2-3", "ticket 25"), and work without a client is kept as *to be assigned*
+rather than refused. Changing a line means writing it again: `Work::line` gives the text that `parse` turns back into the same thing.
+
+Nothing ticks for it. The minute that moves the clock also says that somebody is there (`Log::seen`), unless the computer has not been touched for five
+minutes. If the last such moment is more than two hours ago, because of a night, a sleep or a shutdown, the work ended then. The bar is seen by everybody in a shared
+screen, so the pill shows only the time; the client is in the bubble.
+
+The columns are those of the sheet of COMPILATORE ORE, and rounding is done for each client and day, not for each line.
+
 ## Hiding
 
 What a screen shows of the bar is one of four things (`Side` in `shell/overlay.rs`): all of it, only the pill, only a panel in the middle
@@ -379,7 +392,7 @@ In `%LOCALAPPDATA%\Smooth` (or the folder in `SMOOTH_HOME`):
 | | |
 |---|---|
 | `config.toml` | settings; a wrong value falls back alone, an unreadable file is kept as `config.broken.toml` |
-| `todos.json`, `events.json`, `stash.json`, `screen.json` | your data |
+| `todos.json`, `events.json`, `hours.json`, `stash.json`, `screen.json` | your data |
 | `stash` | the pictures that were copied |
 | `taskbar.txt` | there only while the taskbar is hidden |
 | `google.bin` | the key and the permissions for Google Calendar, encrypted for this user by Windows |

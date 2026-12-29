@@ -243,14 +243,15 @@ impl App {
                 self.dirty |= topic::VIEW;
             }
             Act::Chats => {
-                let there = self.is_open(&What::Home, at.monitor) && !self.soft;
-                if there && self.st.tab == Tab::Chats && !self.st.whole_day {
-                    self.close(true)
-                } else {
-                    (self.st.tab, self.st.whole_day) = (Tab::Chats, false);
-                    self.open(What::Home, Some(at.monitor), None)
-                }
+                self.show_tab(Tab::Chats, at);
             }
+            Act::Hours => self.show_hours(at),
+            Act::WorkFor(name) => self.work_for(&name),
+            Act::WorkStop => self.work_stop(),
+            Act::WorkAgain(w) => self.work_again(w),
+            Act::WorkEdit(w) => self.work_edit(w),
+            Act::WorkDelete(w) => self.work_delete(w),
+            Act::WorkCopy(week) => self.work_copy(week),
             Act::Paste(id) => self.paste(id),
             Act::StashCopy(id) => self.copy_item(id),
             Act::Sign(c) => self.write_sign(c),
@@ -647,6 +648,12 @@ impl App {
         };
         match f {
             Field::Search | Field::Filter | Field::Clips => {}
+            Field::Work => self.take_line(),
+            Field::Client => {
+                clear(self);
+                // Another one can follow right away.
+                self.add_clients(&text);
+            }
             Field::Todo | Field::Agenda => {
                 let today = self.st.today();
                 // On another day's page a day has to be named only to mean a different one.

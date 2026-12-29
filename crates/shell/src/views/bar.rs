@@ -11,15 +11,15 @@ use smooth_core::feeds::Sky;
 use smooth_core::i18n::{plural, span, tr, weekday_short};
 use smooth_core::{rect, Rect};
 
+/// All islands are as high as each other, the pill too, whatever it says.
 pub const H: f32 = 40.0;
-pub const PILL_H: f32 = 46.0;
 pub const SLOT: f32 = 42.0;
 /// The sprite of the mark, among those of the apps.
 const START: &str = "start:";
 /// The picture of a screenshot in the pill.
-const SHOT_H: f32 = 34.0;
+const SHOT_H: f32 = 28.0;
 const SHOT_GAP: f32 = 6.0;
-pub const SHOT_ROUND: f32 = 10.0;
+pub const SHOT_ROUND: f32 = 8.0;
 pub const CODE_SIZE: (f32, f32) = (400.0, 196.0);
 
 /// Lays things out from left to right. Without a painter it only measures.
@@ -55,16 +55,13 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
-    let h = if i == Island::Pill { pill_height(st) } else { H };
-    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h };
+    let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h: H };
     island(&mut f, st, ctx, i);
-    (f.x.ceil(), h)
+    (f.x.ceil(), H)
 }
-pub fn pill_height(st: &State) -> f32 {
-    match st.pill() {
-        Pill::Toast => 62.0,
-        _ => PILL_H,
-    }
+/// Two lines in an island: what it is, and more about it.
+fn lines(r: Rect) -> (Rect, Rect) {
+    (rect(r.x, 3.5, r.w, 17.0), rect(r.x, 20.0, r.w, 15.0))
 }
 pub fn draw(ui: &mut Ui, i: Island) {
     let (st, ctx, c, h) = (ui.st, ui.ctx, ui.c, ui.p.area().h);
@@ -570,13 +567,13 @@ pub fn music_color(st: &State) -> Color {
 pub fn shot_place(st: &State) -> Option<Rect> {
     let p = st.stash.get(st.shot?.id)?.picture?;
     let w = (SHOT_H * p.w as f32 / p.h.max(1) as f32).clamp(SHOT_H, 64.0).round();
-    Some(rect(SHOT_GAP, (PILL_H - SHOT_H) / 2.0, w, SHOT_H))
+    Some(rect(SHOT_GAP, (H - SHOT_H) / 2.0, w, SHOT_H))
 }
 
 /// The pill with nothing urgent to say: something useful, and a sign for what a click opens.
 fn rest(f: &mut Flow, st: &State) {
     let c = f.c;
-    f.gap(17.0);
+    f.gap(14.0);
     let mut told = false;
     match st.rest() {
         Rest::Event(start, title) => {
@@ -610,55 +607,71 @@ fn rest(f: &mut Flow, st: &State) {
         Rest::Hello => {
             f.add(8.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent));
             f.gap(9.0);
-            f.text(&greeting(st), 13.5, 600, c.text);
+            f.text(&greeting(st), 13.0, 600, c.text);
         }
     }
     if st.cfg.bar.pill_clips && !told {
         f.gap(12.0);
         f.icon(g::STASH, 13.0, c.faint);
     }
-    f.gap(18.0);
+    f.gap(14.0);
 }
 
-/// The bell for messages from chats, a button of its own in the pill. At rest it is always there; while the pill
-/// tells something else, only if there are some. Never who wrote or what, as everybody can see the bar.
-fn bell(f: &mut Flow, st: &State) {
+/// A button of its own at the end of the pill: a sign, and maybe a word. What it is called, what it says, and what it does.
+fn badge(f: &mut Flow, st: &State, glyph: char, word: Option<&str>, name: &str, says: String, act: Act) {
     let c = f.c;
-    let Some(n) = st.chats() else { return };
-    if match st.pill() {
-        Pill::Idle => false,
-        Pill::Media | Pill::Timer | Pill::Next(..) | Pill::Agents => n == 0,
-        _ => true,
-    } {
-        return;
-    }
     f.gap(-6.0);
     let from = f.x;
     f.gap(8.0);
-    f.icon(g::BELL, 15.0, if n > 0 { c.accent } else { c.faint });
-    if n > 0 {
+    f.icon(glyph, 15.0, if word.is_some() { c.accent } else { c.faint });
+    if let Some(w) = word {
         f.gap(5.0);
-        f.text(&if n > 99 { "99+".into() } else { n.to_string() }, 12.5, 600, c.text);
+        f.text(w, 12.5, 600, c.text);
     }
     f.gap(8.0);
-    let r = rect(from, 7.0, f.x - from, f.h - 14.0);
+    let r = rect(from, 4.0, f.x - from, f.h - 8.0);
     if let Some(ui) = &mut f.ui {
-        let what = match n {
-            0 if st.notes_denied => tr("Windows is not sharing notifications").into(),
-            0 => tr("No messages").into(),
-            _ => plural(n as u64, "message", "messages"),
-        };
-        let s = ui.spot(r, tr("Chats"), within(st, r.h / 2.0), Act::Chats);
+        let s = ui.spot(r, name, within(st, r.h / 2.0), act);
         s.alt = Act::Open(What::Menu(Menu::Bar));
-        s.tip = Some(format!("{}: {what}", tr("Chats")));
-        s.detail = what;
+        s.tip = Some(format!("{name}: {says}"));
+        s.detail = says;
     }
     f.gap(8.0);
+}
+/// Whether there is a place for them: at rest always, next to something else only if they have something to say.
+fn beside(st: &State, news: bool) -> bool {
+    match st.pill() {
+        Pill::Idle => true,
+        Pill::Media | Pill::Timer | Pill::Next(..) | Pill::Agents => news,
+        _ => false,
+    }
+}
+/// The bell for messages from chats. Never who wrote or what, as everybody can see the bar.
+fn bell(f: &mut Flow, st: &State) {
+    let Some(n) = st.chats().filter(|n| beside(st, *n > 0)) else { return };
+    let says = match n {
+        0 if st.notes_denied => tr("Windows is not sharing notifications").into(),
+        0 => tr("No messages").into(),
+        _ => plural(n as u64, "message", "messages"),
+    };
+    let count = if n > 99 { "99+".into() } else { n.to_string() };
+    badge(f, st, g::BELL, (n > 0).then_some(&count), tr("Chats"), says, Act::Chats);
+}
+/// The clock of what is being worked on. The bar shows only for how long; for whom is in the bubble.
+fn work(f: &mut Flow, st: &State) {
+    let on = st.log.running.as_ref();
+    if !st.cfg.home.hours || !beside(st, on.is_some()) {
+        return;
+    }
+    let time = on.map(|w| super::hours::short(st.now - w.start));
+    let says = on.map_or(tr("Write down what you are doing").into(), |w| super::hours::title(w));
+    badge(f, st, g::CLOCK, time.as_deref(), tr("Hours"), says, Act::Hours);
 }
 
 fn pill(f: &mut Flow, st: &State) {
     says(f, st);
     bell(f, st);
+    work(f, st);
 }
 fn says(f: &mut Flow, st: &State) {
     let c = f.c;
@@ -685,18 +698,19 @@ fn says(f: &mut Flow, st: &State) {
                 if n > 1 {
                     return ui.text(&title, r, 13.0, 600, if waits { c.warn } else { c.text });
                 }
-                ui.text(&title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
-                ui.text(doing(a.phase), rect(r.x, 23.0, r.w, 16.0), 11.5, 400, if waits { c.warn } else { c.dim });
+                let (top, below) = lines(r);
+                ui.text(&title, top, 13.0, 600, c.text);
+                ui.text(doing(a.phase), below, 11.5, 400, if waits { c.warn } else { c.dim });
             });
             f.gap(18.0);
         }
         Pill::Media => {
             let Some(t) = &st.track else { return };
             f.gap(8.0);
-            f.add(30.0, |ui, r| {
-                let r = r.center(30.0, 30.0);
+            f.add(28.0, |ui, r| {
+                let r = r.center(28.0, 28.0);
                 match &st.cover {
-                    Some(k) => ui.p.image(&k.1, r, 9.0, 1.0),
+                    Some(k) => ui.p.image(&k.1, r, 8.0, 1.0),
                     None => ui.picture(&IconRef::App(t.app.clone()), r),
                 }
             });
@@ -705,7 +719,7 @@ fn says(f: &mut Flow, st: &State) {
             let shown = w.clamp(60.0, 210.0);
             f.add(shown, |ui, r| {
                 let full = ui.p.measure(&t.title, 13.0, 600);
-                let (title, artist) = if t.artist.is_empty() { (r, None) } else { (rect(r.x, 6.0, r.w, 18.0), Some(rect(r.x, 23.0, r.w, 16.0))) };
+                let (title, artist) = if t.artist.is_empty() { (r, None) } else { (lines(r).0, Some(lines(r).1)) };
                 let style = Ui::style(13.0, 600, c.text, Align::Left);
                 if full > r.w && st.cfg.look.marquee && st.look.animations {
                     ui.out.marquee = Some((title, t.title.clone(), style));
@@ -729,7 +743,7 @@ fn says(f: &mut Flow, st: &State) {
                 ui.p.icon(if t.focus { g::FOCUS } else { g::TIMER }, r, 11.0, c.dim);
             });
             f.gap(10.0);
-            f.sized(&countdown(left.ceil() as i64), &countdown(t.total), 15.0, 600, c.text);
+            f.sized(&countdown(left.ceil() as i64), &countdown(t.total), 13.5, 600, c.text);
             f.gap(8.0);
             f.text(
                 if t.paused.is_some() {
@@ -744,25 +758,25 @@ fn says(f: &mut Flow, st: &State) {
                 c.dim,
             );
             f.gap(10.0);
-            f.add(30.0, |ui, r| {
-                let r = r.center(30.0, 30.0);
+            f.add(28.0, |ui, r| {
+                let r = r.center(28.0, 28.0);
                 let (gl, l) = if t.paused.is_some() { (g::PLAY, tr("Resume")) } else { (g::PAUSE, tr("Pause")) };
                 ui.icon_button(r, gl, l, Act::TimerPause);
             });
             f.gap(8.0);
         }
         Pill::Off(left) => {
-            f.gap(17.0);
-            f.icon(g::POWER, 16.0, c.warn);
+            f.gap(14.0);
+            f.icon(g::POWER, 15.0, c.warn);
             f.gap(10.0);
             f.text(tr("Shutting down"), 13.0, 600, c.text);
             f.gap(8.0);
-            f.sized(&countdown(left), &countdown(59), 15.0, 600, c.warn);
+            f.sized(&countdown(left), &countdown(59), 13.5, 600, c.warn);
             f.gap(14.0);
             for (label, kind, act) in [("+15 min".to_string(), Kind::Normal, Act::OffLater(900)), (tr("Cancel").to_string(), Kind::Primary, Act::OffNever)] {
                 let w = f.sh.measure(&label, 13.0, 600, None).0.ceil() + 28.0;
                 f.add(w, |ui, r| {
-                    ui.button(r.center(w, 30.0), None, &label, kind, act);
+                    ui.button(r.center(w, 28.0), None, &label, kind, act);
                 });
                 f.gap(7.0);
             }
@@ -770,25 +784,26 @@ fn says(f: &mut Flow, st: &State) {
         }
         Pill::Toast => {
             let Some(Toast { note: n, .. }) = &st.toast else { return };
-            f.gap(16.0);
-            f.add(32.0, |ui, r| match smooth_core::color::Color::parse(&n.body) {
-                _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, r.center(34.0, 34.0)),
-                Some(picked) => ui.p.fill(r.center(30.0, 30.0), 9.0, picked),
-                None if n.app == smooth_core::APP => super::welcome::mark(ui, r.center(26.0, 26.0)),
-                None => ui.p.icon(g::BELL, r, 20.0, c.dim),
-            });
-            f.gap(13.0);
-            let body = n.body.replace('\n', " · ");
-            let w = f.sh.measure(&n.title, 13.5, 600, None).0.max(f.sh.measure(&body, 12.5, 400, None).0).clamp(150.0, 330.0).ceil() + 2.0;
-            f.add(w, |ui, r| {
-                ui.text(if n.title.is_empty() { &n.app } else { &n.title }, rect(r.x, 11.0, r.w, 20.0), 13.5, 600, c.text);
-                ui.text(if body.is_empty() { &n.app } else { &body }, rect(r.x, 31.0, r.w, 18.0), 12.5, 400, c.dim);
-            });
             f.gap(8.0);
-            f.add(30.0, |ui, r| {
+            f.add(28.0, |ui, r| match smooth_core::color::Color::parse(&n.body) {
+                _ if !n.aumid.is_empty() || n.face.is_some() => ui.sender(n, r.center(28.0, 28.0)),
+                Some(picked) => ui.p.fill(r.center(26.0, 26.0), 8.0, picked),
+                None if n.app == smooth_core::APP => super::welcome::mark(ui, r.center(22.0, 22.0)),
+                None => ui.p.icon(g::BELL, r, 17.0, c.dim),
+            });
+            f.gap(10.0);
+            let body = n.body.replace('\n', " · ");
+            let w = f.sh.measure(&n.title, 13.0, 600, None).0.max(f.sh.measure(&body, 11.5, 400, None).0).clamp(130.0, 330.0).ceil() + 2.0;
+            f.add(w, |ui, r| {
+                let (top, below) = lines(r);
+                ui.text(if n.title.is_empty() { &n.app } else { &n.title }, top, 13.0, 600, c.text);
+                ui.text(if body.is_empty() { &n.app } else { &body }, below, 11.5, 400, c.dim);
+            });
+            f.gap(6.0);
+            f.add(28.0, |ui, r| {
                 ui.icon_button(r.center(28.0, 28.0), g::CLOSE, tr("Dismiss"), Act::NoteDismiss(n.id));
             });
-            f.gap(12.0);
+            f.gap(6.0);
         }
         Pill::Shot => {
             let Some((shot, item, place)) = st.shot.and_then(|s| Some((s, st.stash.get(s.id)?, shot_place(st)?))) else { return };
@@ -808,20 +823,21 @@ fn says(f: &mut Flow, st: &State) {
             let (title, sub) = (tr("Screenshot"), tr("Drag it anywhere"));
             let w = f.sh.measure(title, 13.0, 600, None).0.max(f.sh.measure(sub, 11.5, 400, None).0).ceil() + 2.0;
             f.add(w, |ui, r| {
-                ui.text(title, rect(r.x, 6.0, r.w, 18.0), 13.0, 600, c.text);
-                ui.text(sub, rect(r.x, 23.0, r.w, 16.0), 11.5, 400, c.dim);
+                let (top, below) = lines(r);
+                ui.text(title, top, 13.0, 600, c.text);
+                ui.text(sub, below, 11.5, 400, c.dim);
             });
-            f.gap(20.0);
+            f.gap(16.0);
         }
         Pill::Code => {
             let Some(k) = &st.code else { return };
-            f.gap(18.0);
+            f.gap(14.0);
             f.icon(g::KEY, 14.0, c.dim);
             f.gap(9.0);
-            f.text(&spaced(&k.digits), 16.0, 600, c.text);
+            f.text(&spaced(&k.digits), 15.0, 600, c.text);
             f.gap(10.0);
             f.icon(if k.copied { g::CHECK } else { g::COPY }, 14.0, if k.copied { c.good } else { c.dim });
-            f.gap(18.0);
+            f.gap(14.0);
         }
         Pill::Volume => {
             let v = if st.sound.muted { 0.0 } else { st.sound.volume };
@@ -839,9 +855,9 @@ fn says(f: &mut Flow, st: &State) {
         }
         Pill::Next(start, title) => {
             let min = (start - st.now + 59) / 60;
-            f.gap(16.0);
+            f.gap(14.0);
             f.icon(g::CALENDAR, 15.0, c.accent);
-            f.gap(10.0);
+            f.gap(9.0);
             let w = f.sh.measure(&title, 13.0, 600, None).0.min(210.0).ceil() + 1.0;
             f.add(w, |ui, r| ui.text(&title, r, 13.0, 600, c.text));
             f.gap(8.0);
@@ -851,11 +867,11 @@ fn says(f: &mut Flow, st: &State) {
                 f.gap(12.0);
                 let w = f.sh.measure(tr("Join"), 13.0, 600, None).0.ceil() + 44.0;
                 f.add(w, |ui, r| {
-                    ui.button(r.center(w, 30.0), Some(g::VIDEO), tr("Join"), Kind::Primary, Act::Url(meet.clone())).label = format!("{}: {title}", tr("Join"));
+                    ui.button(r.center(w, 28.0), Some(g::VIDEO), tr("Join"), Kind::Primary, Act::Url(meet.clone())).label = format!("{}: {title}", tr("Join"));
                 });
-                f.gap(8.0);
+                f.gap(6.0);
             } else {
-                f.gap(18.0);
+                f.gap(14.0);
             }
         }
     }
@@ -906,6 +922,29 @@ mod tests {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let st = State::new(Default::default(), look);
         assert!(matches!(whole(&st, Island::ShowDesktop), Some((_, Act::ShowDesktop))));
+    }
+
+    #[test]
+    fn the_pill_is_as_high_as_the_others_whatever_it_says() {
+        use super::*;
+        use std::time::{Duration, Instant};
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        let (sh, ctx) = (smooth_compose::Gfx::fonts().unwrap(), Ctx { apps: 4, monitor: 0, w: 1920.0, h: 1080.0 });
+        let same = |st: &State| assert_eq!(size(st, &sh, ctx, Island::Pill).1, size(st, &sh, ctx, Island::Status).1, "{:?}", st.pill());
+        same(&st);
+        let quiet = size(&st, &sh, ctx, Island::Pill).0;
+        st.log.running = Some(smooth_core::hours::Work { client: "Rossi".into(), start: st.now - 5000, end: st.now, ..Default::default() });
+        assert!(size(&st, &sh, ctx, Island::Pill).0 > quiet, "it says for how long");
+        let until = Instant::now() + Duration::from_secs(60);
+        st.toast = Some(Toast {
+            note: smooth_platform::notify::Note { id: 1, app: "Mail".into(), aumid: String::new(), title: "Ada".into(), body: "Hello".into(), at: 0, face: None, link: None, chat: None },
+            until,
+            to: To::Sender,
+        });
+        same(&st);
+        st.volume_until = Some(until);
+        same(&st);
     }
 
     #[test]

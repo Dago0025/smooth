@@ -7,6 +7,7 @@ mod drop;
 mod files;
 mod google;
 mod guard;
+mod hours;
 mod icons;
 mod input;
 mod install;
