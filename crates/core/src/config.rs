@@ -154,6 +154,7 @@ pub struct Config {
     pub look: Look,
     pub bar: Bar,
     pub home: Home,
+    pub hours: Hours,
     pub weather: WeatherCfg,
     pub search: SearchCfg,
     pub alerts: Alerts,
@@ -285,6 +286,18 @@ pub struct Home {
     pub chats: bool,
     pub calendar: bool,
     pub focus_minutes: i64,
+    /// A tab to write down what one works on.
+    pub hours: bool,
+}
+
+/// The timesheet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Hours {
+    /// Whose work it can be, besides those there has been some for.
+    pub clients: Vec<String>,
+    /// What the time in the copied table is rounded to, in minutes.
+    pub step: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -419,7 +432,12 @@ impl Default for Bar {
 }
 impl Default for Home {
     fn default() -> Self {
-        Self { media: true, timer: true, stash: true, todo: true, notifications: true, chats: true, calendar: true, focus_minutes: 25 }
+        Self { media: true, timer: true, stash: true, todo: true, notifications: true, chats: true, calendar: true, focus_minutes: 25, hours: true }
+    }
+}
+impl Default for Hours {
+    fn default() -> Self {
+        Self { clients: vec![], step: 15 }
     }
 }
 impl Default for WeatherCfg {
@@ -487,6 +505,7 @@ impl Config {
             look: section(&t, "look"),
             bar: section(&t, "bar"),
             home: section(&t, "home"),
+            hours: section(&t, "hours"),
             weather: section(&t, "weather"),
             search: section(&t, "search"),
             alerts: section(&t, "alerts"),
@@ -527,6 +546,9 @@ impl Config {
         }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
         self.home.focus_minutes = self.home.focus_minutes.clamp(1, 240);
+        self.hours.step = self.hours.step.clamp(1, 60);
+        let mut seen = std::collections::HashSet::new();
+        self.hours.clients.retain(|c| !c.trim().is_empty() && seen.insert(c.to_lowercase()));
     }
     pub fn load(path: &Path) -> Config {
         let Some(t) = crate::store::read(path) else { return Config::default() };

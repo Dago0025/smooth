@@ -6,6 +6,7 @@ use smooth_core::config::{Agents, AppsOn, Config, FileManager, Island};
 use smooth_core::date::{minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
+use smooth_core::hours::{Log, Which};
 use smooth_core::ics::Event;
 use smooth_core::release::{Release, Version};
 use smooth_core::stash::{Sort, Stash};
@@ -99,6 +100,8 @@ pub enum Tab {
     #[default]
     Stash,
     Todo,
+    /// What is being worked on, for the timesheet.
+    Hours,
     /// Notifications of the programs for talking to each other, and all others.
     Chats,
     Notes,
@@ -108,6 +111,10 @@ pub enum Tab {
 pub enum Field {
     Search,
     Todo,
+    /// What is being worked on.
+    Work,
+    /// Whose work it can be.
+    Client,
     Agenda,
     Timer,
     /// When to switch the computer off.
@@ -211,6 +218,16 @@ pub enum Act {
     Tab(Tab),
     /// The home panel with the messages from chats.
     Chats,
+    /// The same with the hours.
+    Hours,
+    /// Work for this client, from now on or as it says in the field.
+    WorkFor(String),
+    WorkStop,
+    WorkAgain(Which),
+    WorkEdit(Which),
+    WorkDelete(Which),
+    /// The table for the timesheet, of the day or of the week.
+    WorkCopy(bool),
     /// Copy it and put it where the user was writing.
     Paste(u64),
     StashCopy(u64),
@@ -509,6 +526,9 @@ pub struct State {
     /// To-dos of this computer. Once Google has the tasks, those that are not there yet.
     pub todos: Vec<Todo>,
     pub tasks_of_google: smooth_core::google_tasks::Tasks,
+    /// What was worked on, and which line of it is in the field to be changed.
+    pub log: Log,
+    pub fixing: Option<Which>,
     pub stash: Stash,
     pub screen: ScreenTime,
     pub accounts: Vec<Plan>,
@@ -608,6 +628,8 @@ impl State {
             own: vec![],
             todos: vec![],
             tasks_of_google: Default::default(),
+            log: Default::default(),
+            fixing: None,
             stash: Default::default(),
             screen: Default::default(),
             accounts: vec![],
@@ -890,6 +912,18 @@ impl State {
             v.sort_by_key(|t| t.done);
         }
         v
+    }
+    /// Whose work it can be.
+    pub fn clients(&self) -> Vec<String> {
+        self.log.known(&self.cfg.hours.clients)
+    }
+    /// The day on show, or its week: where it begins and how many days it has.
+    pub fn work_span(&self, week: bool) -> (Date, i64) {
+        if week {
+            (self.day.week_start(self.cfg.general.week_starts_monday), 7)
+        } else {
+            (self.day, 1)
+        }
     }
     /// The notifications on one of the two tabs that have some. Without a tab for chats they are with the others.
     pub fn notes_on(&self, t: Tab) -> impl Iterator<Item = &os::notify::Note> {

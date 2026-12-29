@@ -3,6 +3,22 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.8
+
+### New
+
+- *Hours*, a tab of the home panel to write down what you are working on, for the timesheet. A little clock in the pill opens it. Type "Rossi: call" and
+  the time runs, until you stop it or start something else; "Rossi: call 45m" or "Rossi: site 9-10:30" notes what is already done. The clients of
+  the last days are one click away. Another day is chosen in the calendar below, and a click on a line puts it back into the field, to change it.
+- *Day* and *Week* copy a table for the timesheet: date, day, client, hours, an empty column for ticking off, and what was done. It has one row for each
+  client and day, and the hours are rounded to a quarter; that, and a list of clients to begin with, is under *Settings, Home panel*.
+- While the time runs the pill shows for how long, never for whom. If nobody is at the computer for more than two hours, the time ends when they left.
+
+### Better
+
+- The island in the middle is as high as the others, also with notifications, music and login codes, which are a little more compact for it. Maximised windows get the
+  space.
+
 ## 0.6.7
 
 ### New

@@ -110,6 +110,7 @@ pub struct Unsaved {
     pub config: bool,
     pub todos: bool,
     pub own: bool,
+    pub hours: bool,
     pub stash: bool,
     pub screen: bool,
 }
@@ -268,6 +269,7 @@ impl App {
         st.user = util::user_name();
         st.todos = store::load(&file("todos.json"));
         st.own = store::load(&file("events.json"));
+        st.log = store::load(&file("hours.json"));
         st.stash = store::load(&file("stash.json"));
         st.signs_used = store::load(&file("signs.json"));
         st.screen = store::load(&file("screen.json"));
@@ -579,6 +581,7 @@ impl App {
                 }
                 self.power();
                 self.screen_time();
+                self.work_goes_on();
                 self.after(Tick::Minute, (60 - self.st.now.rem_euclid(60)) as u64 * 1000 + 20);
             }
             Tick::Second => {
@@ -1894,6 +1897,7 @@ impl App {
             What::Clips => self.open_clips(),
             What::Home => {
                 self.st.day = self.st.today();
+                self.forget_line();
                 self.st.now = util::local_now();
                 // Something may have been added on the phone a moment ago.
                 if !self.st.google.accounts.is_empty() && self.google_at.is_none_or(|t| t.elapsed() > Duration::from_secs(60)) {
@@ -2460,6 +2464,9 @@ impl App {
         }
         if u.own {
             ok &= store::save(&file("events.json"), &st.own).is_ok();
+        }
+        if u.hours {
+            ok &= store::save(&file("hours.json"), &st.log).is_ok();
         }
         if u.stash {
             ok &= store::save(&file("stash.json"), &st.stash).is_ok();

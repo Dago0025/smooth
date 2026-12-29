@@ -19,7 +19,11 @@ fn list_height(st: &State, ctx: Ctx) -> f32 {
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
-    [(h.stash && !st.cfg.bar.pill_clips, Tab::Stash), (h.todo, Tab::Todo), (h.notifications && h.chats, Tab::Chats), (h.notifications, Tab::Notes)].into_iter().filter(|t| t.0).map(|t| t.1).collect()
+    [(h.stash && !st.cfg.bar.pill_clips, Tab::Stash), (h.todo, Tab::Todo), (h.hours, Tab::Hours), (h.notifications && h.chats, Tab::Chats), (h.notifications, Tab::Notes)]
+        .into_iter()
+        .filter(|t| t.0)
+        .map(|t| t.1)
+        .collect()
 }
 /// The tab on show; the chosen one may have been switched off.
 fn tab(st: &State) -> Option<Tab> {
@@ -110,6 +114,7 @@ pub fn draw(ui: &mut Ui) {
                 let (name, n) = match t {
                     Tab::Stash => (tr("Stash"), 0),
                     Tab::Todo => (tr("To do"), st.to_do().iter().filter(|t| !t.done).count()),
+                    Tab::Hours => (tr("Hours"), 0),
                     Tab::Chats => (tr("Chats"), st.notes_on(t).count()),
                     Tab::Notes => (tr("Notifications"), st.notes_on(t).count()),
                 };
@@ -120,6 +125,13 @@ pub fn draw(ui: &mut Ui) {
         a.cut_top(10.0);
         let mut list = a.cut_top(list_height(st, ui.ctx));
         a.cut_top(10.0);
+        if on == Tab::Hours {
+            super::hours::draw(ui, list);
+            if h.calendar {
+                calendar(ui, a);
+            }
+            return;
+        }
         if on == Tab::Todo {
             ui.field(list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
             list.cut_bottom(6.0);
@@ -135,6 +147,7 @@ pub fn draw(ui: &mut Ui) {
                     ui.button(b, None, tr("Open settings"), Kind::Normal, Act::Url("ms-settings:privacy-notifications".into()));
                 }
                 Tab::Chats => ui.empty(list, g::CHAT, tr("No messages"), "WhatsApp, Telegram, Google Chat, Google Meet"),
+                Tab::Hours => {}
                 Tab::Notes => ui.empty(list, g::BELL, tr("No notifications"), tr("Enjoy the quiet")),
             }
         } else {
@@ -277,13 +290,14 @@ fn rows(st: &State, t: Tab) -> usize {
     match t {
         Tab::Stash => st.stash.items.len(),
         Tab::Todo => st.to_do().len(),
+        Tab::Hours => 0,
         Tab::Notes | Tab::Chats => st.notes_on(t).count(),
     }
 }
 fn row_height(t: Tab) -> f32 {
     match t {
         Tab::Stash => 46.0,
-        Tab::Todo => 36.0,
+        Tab::Todo | Tab::Hours => 36.0,
         Tab::Notes | Tab::Chats => 62.0,
     }
 }
@@ -363,6 +377,7 @@ pub fn body(ui: &mut Ui) {
                 ui.text(&t.title, r, 13.0, 400, if t.done { c.faint } else { c.text });
             }
         }
+        Tab::Hours => super::hours::body(ui),
         Tab::Notes | Tab::Chats => {
             for n in st.notes_on(t) {
                 let mut r = a.cut_top(h);

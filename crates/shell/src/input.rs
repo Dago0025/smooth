@@ -728,6 +728,7 @@ impl App {
         match self.panel()? {
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
+            What::Home if self.st.tab == Tab::Hours && self.st.cfg.home.hours => Some(Field::Work),
             _ => None,
         }
     }
@@ -861,6 +862,8 @@ impl App {
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),
             Field::FolderApps => self.dirty |= topic::VIEW,
+            // Nothing is left of the line that was to be changed.
+            Field::Work if self.st.draft(f).is_empty() => self.forget_line(),
             _ => {}
         }
     }
@@ -887,7 +890,7 @@ impl App {
             VK_ESCAPE if menu => return self.close_menu(),
             VK_ESCAPE => {
                 match self.st.field {
-                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::FolderApps) => {
+                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::FolderApps | Field::Work) => {
                         self.st.drafts.insert(f, TextBox::default());
                         self.dirty |= topic::EDIT;
                         self.edited(f);
