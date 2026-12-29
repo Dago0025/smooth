@@ -52,7 +52,7 @@ pub fn draw(ui: &mut Ui, mut a: Rect) {
         head.cut_left(6.0);
     }
 
-    let hint = if st.day == st.today() { tr("@client what you are doing") } else { tr("@client what you did, 45m") };
+    let hint = if st.day == st.today() { tr("What you are doing, @client") } else { tr("What you did, @client 45m") };
     let glyph = if st.fixing.is_some() { g::EDIT } else { g::ADD };
     ui.field(a.cut_bottom(36.0), Field::Work, hint, Some(glyph), 13.0);
     a.cut_bottom(6.0);
