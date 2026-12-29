@@ -258,7 +258,8 @@ fn power_source_changed(before: Option<power::Battery>, after: Option<power::Bat
 impl App {
     pub fn new(run: Run) -> Result<App> {
         let _ = std::fs::create_dir_all(util::data_dir());
-        let cfg = Config::load(&file("config.toml"));
+        let mut cfg = Config::load(&file("config.toml"));
+        crate::hours::take_list(&mut cfg);
         let look = util::system_look();
         win::register()?;
         let host = win::host()?;
@@ -536,7 +537,7 @@ impl App {
         if let Some(left) = running {
             let ms = left.subsec_millis() as u64 + 2;
             self.after(Tick::Second, if ms > 990 || left.is_zero() { 1 } else { ms });
-        } else if home && (playing || self.st.tab == Tab::Hours && self.st.log.running.is_some()) {
+        } else if home && (playing || self.st.tab == Tab::Hours && !self.st.log.running.is_empty()) {
             self.after(Tick::Second, 1000);
         }
         // When does what the pill shows run out?
@@ -588,7 +589,7 @@ impl App {
                 if self.st.timer.as_ref().is_some_and(|t| t.paused.is_none() && t.left().is_zero()) {
                     self.timer_done();
                 }
-                if self.st.log.running.is_some() {
+                if !self.st.log.running.is_empty() {
                     self.st.now = util::local_now();
                 }
                 self.dirty |= topic::TIMER | if self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home) { topic::MEDIA } else { 0 };

@@ -159,7 +159,7 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     st.drafts.insert(Field::Work, TextBox::new(&st.log.get(w)?.line(false)));
                     st.fixing = Some(w);
                 }
-                "hours-type" => drop(st.drafts.insert(Field::Work, TextBox::new("har"))),
+                "hours-type" => drop(st.drafts.insert(Field::Work, TextBox::new("@"))),
                 _ => {}
             }
             What::Home
@@ -379,7 +379,7 @@ fn work(st: &mut State) {
             w("", "Help with the printer on the second floor", 700, 715),
             w("Garden Club", "Newsletter", 840, 905),
         ],
-        running: Some(w("Print shop", "Corrections to the catalogue", 905, 989)),
+        running: vec![w("Harbour Office", "Update of the server", 870, 989), w("Print shop", "Corrections to the catalogue", 905, 989)],
     };
     st.cfg.hours.clients = vec!["Library".into(), "Museum of Clocks".into()];
 }
@@ -557,13 +557,19 @@ fn agent(title: &str, phase: Phase) -> Agent {
     Agent { id: title.into(), title: title.into(), project: "Notes".into(), run: String::new(), phase }
 }
 
-fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
+fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32, lit: bool) {
     for i in (1..=14).rev() {
         let g = i as f32 * 1.6;
         p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(st.cfg.look.shadow.factor() * if st.pal.dark { 0.018 } else { 0.007 }));
     }
     p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
-    p.stroke(r, radius, 1.0, st.pal.rim);
+    if lit {
+        for i in 1..=8 {
+            let g = i as f32 * 1.5;
+            p.stroke(rect(r.x - g, r.y - g, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, 1.6, st.pal.accent.alpha(0.4 * (1.0 - i as f32 / 9.0).powi(2)));
+        }
+    }
+    p.stroke(r, radius, if lit { 1.5 } else { 1.0 }, if lit { st.pal.accent } else { st.pal.rim });
 }
 
 /// One view the way the compositor would show it.
@@ -634,13 +640,13 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
                 for (i, r) in all {
                     let r = r.offset(0.0, h - ctx.h);
                     let what = What::Island(i);
-                    glass(p, st, r, views::radius(st, &what, r.h));
+                    glass(p, st, r, views::radius(st, &what, r.h), i == Island::Pill && st.soon());
                     view(p, st, ctx, &what, r);
                 }
             }
             Some(x) => {
                 let r = rect(40.0, 40.0, w - 80.0, h - 80.0);
-                glass(p, st, r, views::radius(st, x, r.h));
+                glass(p, st, r, views::radius(st, x, r.h), *x == What::Island(Island::Pill) && st.soon());
                 view(p, st, ctx, x, r);
             }
         }

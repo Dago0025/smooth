@@ -2,13 +2,13 @@
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::date::minutes;
-use smooth_core::hours::{offer, Which, Work};
+use smooth_core::hours::{Which, Work};
 use smooth_core::i18n::{capital, long_date, tr};
 use smooth_core::{rect, Rect};
 
 const ROW: f32 = 36.0;
-/// Below this height the names have no place.
-const LOW: f32 = 190.0;
+/// One of the names to choose from.
+const NAME: f32 = 30.0;
 
 /// `1:24`, hours and minutes.
 pub fn short(secs: i64) -> String {
@@ -27,7 +27,6 @@ pub fn title(w: &Work) -> String {
 
 pub fn draw(ui: &mut Ui, mut a: Rect) {
     let (st, c) = (ui.st, ui.c);
-    let names = a.h >= LOW;
     let mut head = a.cut_top(28.0);
     a.cut_top(4.0);
     let sum = |week| {
@@ -53,40 +52,49 @@ pub fn draw(ui: &mut Ui, mut a: Rect) {
         head.cut_left(6.0);
     }
 
-    let hint = if st.day == st.today() { tr("Client: what you are doing") } else { tr("Client: what you did, 45m") };
+    let hint = if st.day == st.today() { tr("What you are doing, @client") } else { tr("What you did, @client 45m") };
     let glyph = if st.fixing.is_some() { g::EDIT } else { g::ADD };
     ui.field(a.cut_bottom(36.0), Field::Work, hint, Some(glyph), 13.0);
     a.cut_bottom(6.0);
-    let known = st.clients();
-    let offered = if names && st.fixing.is_none() { offer(st.draft(Field::Work), &known, 8) } else { vec![] };
-    // What runs already need not be started.
-    let runs = st.log.running.as_ref().filter(|w| w.note.is_empty()).map(|w| &w.client);
-    let offered: Vec<_> = offered.into_iter().filter(|k| Some(*k) != runs).collect();
-    if !offered.is_empty() {
-        let mut row = a.cut_bottom(28.0);
-        a.cut_bottom(6.0);
-        for name in offered {
-            let w = (ui.p.measure(name, 13.0, 600) + 26.0).min(180.0);
-            if w > row.w {
-                break;
-            }
-            ui.button(row.cut_left(w), None, name, Kind::Normal, Act::WorkFor(name.clone())).label = tr("Start work for {}").replace("{}", name);
-            row.cut_left(6.0);
-        }
+    let names = st.names();
+    if !names.is_empty() {
+        return choice(ui, a, &names);
     }
-    let rows = st.log.list(st.day, 1, st.now).len();
+    let rows = st.log.shown(st.day, st.now).len();
     if rows == 0 {
-        ui.empty(a, g::CLOCK, tr("Nothing written down"), tr("“Rossi: call 45m” or “Rossi: site 9-10:30”; without a time it starts now"));
+        ui.empty(a, g::CLOCK, tr("Nothing written down"), tr("“@Rossi call 45m” or “@Rossi site 9-10:30”; without a time it starts now"));
     } else {
         ui.out.body = Some((a, rows as f32 * ROW));
+    }
+}
+
+/// The names that `@` can mean, right above the field.
+fn choice(ui: &mut Ui, mut a: Rect, names: &[String]) {
+    let (c, on) = (ui.c, ui.st.named.min(names.len() - 1));
+    let fit = ((a.h - 8.0) / NAME).floor().max(1.0) as usize;
+    let n = names.len().min(fit);
+    let mut a = a.cut_bottom(n as f32 * NAME + 8.0);
+    ui.p.fill(a, 14.0, c.well);
+    a = a.inset(4.0, 4.0);
+    let from = (on + 1).saturating_sub(n);
+    for (i, name) in names.iter().enumerate().skip(from).take(n) {
+        let r = a.cut_top(NAME);
+        if i == on {
+            ui.p.fill(r, 10.0, c.accent.alpha(0.22));
+        }
+        ui.text(name, r.inset(12.0, 0.0), 13.0, if i == on { 600 } else { 400 }, c.text);
+        if i + 1 == from + n && names.len() > n {
+            ui.right(&format!("{}/{}", on + 1, names.len()), r.inset(12.0, 0.0), 12.0, 400, c.faint);
+        }
+        ui.spot(r, name, 10.0, Act::WorkFor(name.clone())).role = Role::Radio(i == on);
     }
 }
 
 pub fn body(ui: &mut Ui) {
     let (st, c) = (ui.st, ui.c);
     let mut a = ui.p.area();
-    for (which, w) in st.log.list(st.day, 1, st.now) {
-        let runs = which == Which::Running;
+    for (which, w) in st.log.shown(st.day, st.now) {
+        let runs = matches!(which, Which::Running(_));
         let mut r = a.cut_top(ROW);
         let hit = rect(r.x, r.y + 1.0, r.w, ROW - 2.0);
         if runs || st.fixing == Some(which) {
@@ -100,7 +108,7 @@ pub fn body(ui: &mut Ui) {
         if runs {
             // In words: a sign alone looks as if the time stood still.
             let wide = ui.p.measure(tr("Stop"), 13.0, 600).ceil() + 26.0;
-            ui.button(r.cut_right(wide).center(wide, 26.0), None, tr("Stop"), Kind::Primary, Act::WorkStop);
+            ui.button(r.cut_right(wide).center(wide, 26.0), None, tr("Stop"), Kind::Primary, Act::WorkStop(which));
             r.cut_right(10.0);
             ui.right(&exact(w.secs()), r.cut_right(62.0), 13.0, 600, c.accent);
         } else {

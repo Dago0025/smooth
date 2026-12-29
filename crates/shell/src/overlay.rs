@@ -213,7 +213,7 @@ impl Overlay {
             panels,
             touch,
             style: GlassStyle::new(gfx, Backdrop::Solid, scale, 22.0, Self::shadow(st))?,
-            bar_style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::corner(st), Self::shadow(st))?,
+            bar_style: Self::island_style(gfx, st, Backdrop::Solid, scale)?,
             wall: None,
             lens: Lens::new(gfx)?,
             thumbs: Thumbs::new(show),
@@ -247,9 +247,17 @@ impl Overlay {
     fn shadow(st: &State) -> f32 {
         st.cfg.look.shadow.factor() * if st.pal.dark { 1.0 } else { 0.55 }
     }
+    /// The islands can light up in the accent colour.
+    fn island_style(gfx: &Rc<Gfx>, st: &State, backdrop: Backdrop, scale: f32) -> Result<GlassStyle> {
+        GlassStyle::new(gfx, backdrop, scale, Self::corner(st), Self::shadow(st))?.lit(gfx, scale, Self::corner(st), st.pal.accent)
+    }
     /// How round the shadow of an island is.
     fn corner(st: &State) -> f32 {
         views::radius(st, &What::Island(Island::Pill), views::bar::H)
+    }
+    /// Something is about to begin, and this is where it says so.
+    fn lights(st: &State, i: Island, what: &What) -> bool {
+        i == Island::Pill && matches!(what, What::Island(_)) && st.soon()
     }
     /// Pixels of the window as units of the interface.
     pub fn point(&self, x: i32, y: i32) -> (f32, f32) {
@@ -275,10 +283,11 @@ impl Overlay {
             None => Backdrop::Live,
         };
         self.style = GlassStyle::new(&self.gfx, backdrop.clone(), self.scale, 22.0, Self::shadow(st))?;
-        self.bar_style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::corner(st), Self::shadow(st))?;
+        self.bar_style = Self::island_style(&self.gfx, st, backdrop, self.scale)?;
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
-        for (_, s) in &mut self.bar {
+        for (i, s) in &mut self.bar {
             s.redo(&cx, &self.bar_style)?;
+            s.glass.light(Self::lights(st, *i, &s.what), &self.bar_style, Duration::ZERO)?;
         }
         for s in [&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten() {
             s.redo(&cx, &self.style)?;
@@ -399,6 +408,10 @@ impl Overlay {
                     self.bar.push((*i, s));
                 }
             }
+        }
+        // Every island in this row says for itself whether it is to be noticed.
+        for (i, s) in &self.bar {
+            s.glass.light(Self::lights(st, *i, &s.what), &self.bar_style, motion.popover() * 3)?;
         }
         for (i, s) in old {
             s.glass.pop_out(motion.popover())?;

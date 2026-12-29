@@ -269,8 +269,9 @@ thrown away when Windows ends. While there is one, `SetThreadExecutionState` kee
 
 ## Hours
 
-`core/hours.rs` is the log for the timesheet: it understands a line, keeps one thing running at a time, and makes the table. `shell/hours.rs` does what is
-clicked, `views/hours.rs` is the tab. A line is `client: what`, with a length or two times at its beginning or end; a client who is known needs no colon.
+`core/hours.rs` is the log for the timesheet: it understands a line, keeps what runs, and makes the table. Things run side by side and each ends on its own; none takes time from another. `shell/hours.rs` does what is
+clicked, `views/hours.rs` is the tab. A line is `client: what`, with a length or two times at its beginning or end; a client who is known needs no colon, and `@` calls one from
+anywhere (`meant` ranks the names, `named` puts the chosen one in front).
 What cannot be told apart from ordinary words stays a word ("phase 2-3", "ticket 25"), and work without a client is kept as *to be assigned*
 rather than refused. Changing a line means writing it again: `Work::line` gives the text that `parse` turns back into the same thing.
 
@@ -279,6 +280,12 @@ minutes. If the last such moment is more than two hours ago, because of a night,
 screen, so the pill shows only the time; the client is in the bubble.
 
 The columns are those of the sheet of COMPILATORE ORE, and rounding is done for each client and day, not for each line.
+
+## The light around the pill
+
+`State::soon` says that the pill shows an event that begins within half an hour. `Glass::light` then fades in two visuals made only once they are needed: a nine-grid
+picture in the accent colour under the glass, and a line along its edge. They follow the shape by the same expressions as the shadow, and stand still, so
+nothing is drawn while they are there. A new accent colour or shape throws them away, and `restyle` lights them again.
 
 ## Hiding
 
@@ -391,6 +398,7 @@ In `%LOCALAPPDATA%\Smooth` (or the folder in `SMOOTH_HOME`):
 
 | | |
 |---|---|
+| `clients.txt` | a list of clients to take into the settings at the next start; then it is gone |
 | `config.toml` | settings; a wrong value falls back alone, an unreadable file is kept as `config.broken.toml` |
 | `todos.json`, `events.json`, `hours.json`, `stash.json`, `screen.json` | your data |
 | `stash` | the pictures that were copied |
