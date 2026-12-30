@@ -207,6 +207,17 @@ With `bar.files` an app stands for Explorer. `tasks::button` gives the windows a
 that switching back is enough. *End task* on that button leaves Explorer alone, as it is also the desktop. Folders are opened by `shell/files.rs`: the
 program gets the folder, and Arke, through its `--api`, also the file to select.
 
+## What apps offer
+
+The menu of an app begins with what the app left with Windows for its own menu on the taskbar: groups of places, and things it can do. For each app there is a
+file in `Recent\CustomDestinations`, named after a sum of the name Windows knows the app by. `core/jumps.rs` finds the name, takes the file apart, and decides how
+much of it fits; the entries are shortcuts, which `platform/jumps.rs` lets Windows read. The form of the file is not documented by Microsoft, so what is not
+understood is left out. A program can name itself only once it runs; if no file has the name of a program, the one that starts this program is
+taken. Files Windows writes down itself (*Recent*) come from `IApplicationDocumentLists`, and are not shown if that is switched off in Windows.
+
+Nothing may move in a menu that is open, so the menu waits for the answer, a quarter of a second at most, and keeps what it opened with. An answer
+that comes later is there the next time. Nothing is read before somebody clicks.
+
 ## What was copied
 
 `core/stash.rs` keeps the list, `shell/clips.rs` does everything with it. Pictures are saved the way they were copied, each in a folder

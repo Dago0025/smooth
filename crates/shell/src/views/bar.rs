@@ -143,6 +143,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
             Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
             Pill::Code => (format!("{}: {}", tr("Copy"), st.code.as_ref()?.digits), Act::CopyCode),
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(What::Home)),
+            Pill::Idle if matches!(st.rest(), Rest::Todo(..)) => (tr("To do").to_string(), Act::Todo),
             Pill::Idle if st.cfg.bar.pill_clips => (tr("Clipboard").to_string(), Act::Toggle(What::Clips)),
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
         }),
@@ -494,7 +495,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             let alert = st.alert(t);
             let open = if t.windows.is_empty() { String::new() } else { format!(", {}", plural(t.windows.len() as u64, "window", "windows")) };
             let s = ui.spot(r.center(38.0, 34.0), &format!("{name}{open}"), within(st, 11.0), Act::App(t.id.clone()));
-            s.alt = Act::Open(What::Menu(Menu::App(t.id.clone())));
+            s.alt = Act::Open(What::Menu(Menu::App(t.id.clone(), Default::default())));
             s.tip = Some(name.clone());
             s.drag = Some(t.id.clone());
             s.pic = s.drag.clone();
@@ -609,6 +610,12 @@ fn rest(f: &mut Flow, st: &State) {
             f.gap(9.0);
             f.text(&greeting(st), 13.0, 600, c.text);
         }
+    }
+    if st.cfg.bar.pill_clips && matches!(st.rest(), Rest::Todo(..)) {
+        // The words open the tasks, so what was copied has a button of its own.
+        f.gap(14.0);
+        let last = st.stash.items.first().map_or(tr("Nothing here yet").into(), super::clips::kind);
+        return badge(f, st, g::STASH, None, tr("Clipboard"), last, Act::Toggle(What::Clips));
     }
     if st.cfg.bar.pill_clips && !told {
         f.gap(12.0);
@@ -926,6 +933,20 @@ mod tests {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
         let st = State::new(Default::default(), look);
         assert!(matches!(whole(&st, Island::ShowDesktop), Some((_, Act::ShowDesktop))));
+    }
+
+    #[test]
+    fn open_tasks_lead_to_the_tasks() {
+        use super::*;
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.stash = Default::default();
+        assert!(matches!(whole(&st, Island::Pill), Some((_, Act::Toggle(What::Clips)))));
+        let day = st.today();
+        st.todos.push(smooth_core::store::Todo { text: "Call back".into(), day, done: false, key: String::new() });
+        assert!(matches!(whole(&st, Island::Pill), Some((_, Act::Todo))));
+        st.cfg.home.todo = false;
+        assert!(matches!(whole(&st, Island::Pill), Some((_, Act::Toggle(What::Clips)))));
     }
 
     #[test]

@@ -4,21 +4,28 @@ use crate::state::*;
 use crate::ui::*;
 use smooth_compose::painter::Shared;
 use smooth_core::i18n::tr;
+use smooth_core::jumps::{Entry, Jumps};
 use smooth_core::rect;
 use smooth_core::removal::{self, Remove};
 use smooth_core::stash::StashKind;
+use smooth_core::tasks::EXPLORER;
 use std::rc::Rc;
 
 struct Item {
     glyph: char,
+    /// A picture instead of the sign.
+    icon: String,
     label: String,
     act: Act,
     bad: bool,
 }
 const ROW: f32 = 34.0;
 const GAP: f32 = 9.0;
+const TITLE: f32 = 26.0;
 /// Marks a line that only says something.
 const QUESTION: char = ' ';
+/// Marks what stands over a group.
+const HEAD: char = '\u{1}';
 /// Leaves the place of the icon empty.
 const NONE: char = '\0';
 
@@ -30,12 +37,109 @@ pub fn question(st: &State, id: &str) -> String {
     };
     tr("Uninstall {}?").replace("{}", &name)
 }
-fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
-    let i = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: false });
-    let bad = |glyph, label: &str, act| Some(Item { glyph, label: label.into(), act, bad: true });
+fn line(glyph: char, label: &str, act: Act) -> Option<Item> {
+    Some(Item { glyph, icon: String::new(), label: label.into(), act, bad: false })
+}
+/// The menu of an app that has something to offer: that first, then what is needed often, and the rest behind one line.
+fn own(st: &State, monitor: isize, id: &str, j: &Jumps) -> Vec<Option<Item>> {
+    let entry = |e: &Entry| Some(Item { glyph: NONE, icon: e.icon.clone(), label: e.title.clone(), act: Act::Jump(id.into(), Rc::new(e.clone())), bad: false });
+    let mut v = vec![];
+    for g in &j.groups {
+        if !g.name.is_empty() {
+            v.push(line(HEAD, &g.name, Act::None));
+        }
+        v.extend(g.entries.iter().map(entry));
+        v.push(None);
+    }
+    v.extend(j.tasks.iter().map(entry));
+    let windows = st.windows_on(id, monitor).len();
+    if !j.opens_window(tr("New window")) {
+        v.push(match windows {
+            0 => line(g::WINDOW, tr("Open"), Act::Launch(id.into())),
+            _ => line(g::ADD, tr("New window"), Act::NewWindow(id.into())),
+        });
+    }
+    if windows > 1 {
+        v.push(line(g::APPS, tr("All windows"), Act::Windows(id.into())));
+    }
+    v.push(None);
+    v.push(pin(st, id));
+    v.push(line(g::MORE, tr("More…"), Act::Open(What::Menu(Menu::AppMore(id.into())))));
+    v.extend(ends(id, windows));
+    v
+}
+fn pin(st: &State, id: &str) -> Option<Item> {
+    match st.tasks.iter().any(|t| t.id == *id && t.pinned) {
+        true => line(g::UNPIN, tr("Unpin from the bar"), Act::Unpin(id.into())),
+        false => line(g::PIN, tr("Pin to the bar"), Act::Pin(id.into())),
+    }
+}
+/// How the button of an app is on the bar, and what it stands for.
+fn on_bar(st: &State, id: &str) -> Vec<Option<Item>> {
+    let mut v = vec![match st.cfg.bar.icons.contains_key(id) {
+        true => line(g::RESTART, tr("Original icon"), Act::ResetIcon(id.into())),
+        false => line(g::PICTURE, tr("Change icon…"), Act::ChooseIcon(id.into())),
+    }];
+    v.push(line(g::HIDE, tr("Hide from the bar"), Act::HideApp(id.into())));
+    if st.files() == Some(id) {
+        v.push(line(g::FOLDER, tr("Back to Explorer for folders"), Act::Set(Rc::new(|c| c.bar.files = None))));
+    } else if !id.starts_with("steam:") && !id.eq_ignore_ascii_case(EXPLORER) {
+        let f = st.file_manager(id);
+        v.push(line(g::FOLDER, tr("Use as file manager"), Act::Set(Rc::new(move |c| c.bar.files = Some(f.clone())))));
+    }
+    v
+}
+/// The ways to be done with an app that is open.
+fn ends(id: &str, windows: usize) -> Vec<Option<Item>> {
+    if windows == 0 {
+        return vec![];
+    }
+    let mut v = vec![None, line(g::CLOSE, if windows > 1 { tr("Close all windows") } else { tr("Close") }, Act::CloseApp(id.into()))];
+    // Explorer is also the desktop.
+    if !id.eq_ignore_ascii_case(EXPLORER) {
+        v.push(line(g::STOP, tr("End task"), Act::EndTask(id.into())).map(|i| Item { bad: true, ..i }));
+    }
+    v
+}
+fn height(v: &[Option<Item>]) -> f32 {
+    let row = |i: &Option<Item>| match i {
+        Some(i) if i.glyph == HEAD => TITLE,
+        Some(_) => ROW,
+        None => GAP,
+    };
+    v.iter().map(row).sum::<f32>() + 14.0
+}
+/// How high a menu of the bar can be.
+fn room(ctx: Ctx) -> f32 {
+    ctx.h - crate::layout::STRIP - crate::layout::MARGIN - 4.0
+}
+fn items(st: &State, monitor: isize, room: f32, m: &Menu) -> Vec<Option<Item>> {
+    let i = line;
+    let bad = |glyph, label: &str, act| Some(Item { glyph, icon: String::new(), label: label.into(), act, bad: true });
     match m {
-        Menu::App(id) => {
-            let t = st.tasks.iter().find(|t| t.id == *id);
+        Menu::App(id, j) if !j.is_empty() => {
+            // On a low screen there are fewer places.
+            let mut j = (**j).clone();
+            loop {
+                let v = own(st, monitor, id, &j);
+                let places = j.groups.iter().map(|g| g.entries.len()).sum::<usize>();
+                if places == 0 || height(&v) <= room {
+                    return v;
+                }
+                j = j.within(places - 1);
+            }
+        }
+        Menu::AppMore(id) => {
+            let mut v = vec![];
+            if !id.starts_with("steam:") {
+                v.push(i(g::SHIELD, tr("Run as administrator"), Act::Admin(id.clone())));
+            }
+            v.extend(search::place(st, id).map(|(glyph, label, act)| i(glyph, label, act)));
+            v.push(None);
+            v.extend(on_bar(st, id));
+            v
+        }
+        Menu::App(id, _) => {
             let windows = st.windows_on(id, monitor).len();
             let open = windows > 0;
             let game = id.starts_with("steam:");
@@ -54,23 +158,9 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
                 v.push(i(g::APPS, tr("All windows"), Act::Windows(id.clone())));
             }
             v.push(None);
-            v.push(if t.is_some_and(|t| t.pinned) { i(g::UNPIN, tr("Unpin from the bar"), Act::Unpin(id.clone())) } else { i(g::PIN, tr("Pin to the bar"), Act::Pin(id.clone())) });
-            v.push(if st.cfg.bar.icons.contains_key(id) { i(g::RESTART, tr("Original icon"), Act::ResetIcon(id.clone())) } else { i(g::PICTURE, tr("Change icon…"), Act::ChooseIcon(id.clone())) });
-            v.push(i(g::HIDE, tr("Hide from the bar"), Act::HideApp(id.clone())));
-            if st.cfg.bar.files.as_ref().is_some_and(|f| f.id == *id) {
-                v.push(i(g::FOLDER, tr("Back to Explorer for folders"), Act::Set(Rc::new(|c| c.bar.files = None))));
-            } else if !game && !id.eq_ignore_ascii_case(smooth_core::tasks::EXPLORER) {
-                let f = st.file_manager(id);
-                v.push(i(g::FOLDER, tr("Use as file manager"), Act::Set(Rc::new(move |c| c.bar.files = Some(f.clone())))));
-            }
-            if open {
-                v.push(None);
-                v.push(i(g::CLOSE, if windows > 1 { tr("Close all windows") } else { tr("Close") }, Act::CloseApp(id.clone())));
-                // Explorer is also the desktop.
-                if !id.eq_ignore_ascii_case(smooth_core::tasks::EXPLORER) {
-                    v.push(bad(g::STOP, tr("End task"), Act::EndTask(id.clone())));
-                }
-            }
+            v.push(pin(st, id));
+            v.extend(on_bar(st, id));
+            v.extend(ends(id, windows));
             v
         }
         Menu::StartApp(id) => {
@@ -113,7 +203,7 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
         }
         Menu::Uninstall(id) => {
             // The question comes first, right under the pointer, so a second click hits nothing.
-            let first = Item { glyph: QUESTION, label: question(st, id), act: Act::None, bad: false };
+            let first = Item { glyph: QUESTION, icon: String::new(), label: question(st, id), act: Act::None, bad: false };
             vec![Some(first), None, bad(g::DELETE, tr("Uninstall"), Act::Uninstall(id.clone())), i(g::CLOSE, tr("Cancel"), Act::None)]
         }
         Menu::File(path) => {
@@ -194,21 +284,25 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, m: &Menu) -> (f32, f32) {
-    let v = items(st, ctx.monitor, m);
+    let v = items(st, ctx.monitor, room(ctx), m);
     let w = v.iter().flatten().map(|i| sh.measure(&i.label, 13.0, if i.glyph == QUESTION { 600 } else { 400 }, None).0 - if i.glyph == QUESTION { 28.0 } else { 0.0 });
     let w = w.fold(120.0, f32::max).min(320.0);
-    (w.ceil() + 68.0, v.iter().map(|i| if i.is_some() { ROW } else { GAP }).sum::<f32>() + 14.0)
+    (w.ceil() + 68.0, height(&v))
 }
 
 pub fn draw(ui: &mut Ui, m: &Menu) {
     let c = ui.c;
     let mut a = ui.p.area().inset(7.0, 7.0);
-    for i in items(ui.st, ui.ctx.monitor, m) {
+    for i in items(ui.st, ui.ctx.monitor, room(ui.ctx), m) {
         let Some(i) = i else {
             let r = a.cut_top(GAP);
             ui.p.fill(rect(r.x + 8.0, r.cy() - 0.5, r.w - 16.0, 1.0), 0.0, c.line);
             continue;
         };
+        if i.glyph == HEAD {
+            ui.text(&i.label, a.cut_top(TITLE).inset(11.0, 0.0), 11.5, 600, c.dim);
+            continue;
+        }
         let r = a.cut_top(ROW);
         if i.glyph == QUESTION {
             ui.text(&i.label, r.inset(11.0, 0.0), 13.0, 600, c.text);
@@ -218,10 +312,41 @@ pub fn draw(ui: &mut Ui, m: &Menu) {
         let mut q = r.inset(11.0, 0.0);
         let col = if i.bad { c.bad } else { c.text };
         let place = q.cut_left(16.0);
-        if i.glyph != NONE {
+        if !i.icon.is_empty() {
+            // Until it is there its place stays empty.
+            if let Some(b) = ui.st.icon(&i.icon) {
+                ui.p.image_fit(&b, place, 1.0);
+            }
+        } else if i.glyph != NONE {
             ui.p.icon(i.glyph, place, 14.0, if i.bad { c.bad } else { c.dim });
         }
         q.cut_left(12.0);
         ui.text(&i.label, q, 13.0, 400, col);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smooth_core::jumps::Group;
+    fn labels(v: &[Option<Item>]) -> Vec<&str> {
+        v.iter().flatten().map(|i| i.label.as_str()).collect()
+    }
+    #[test]
+    fn what_an_app_offers_comes_first_and_fits() {
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let st = State::new(Default::default(), look);
+        let e = |t: &str, args: &str| Entry { title: t.into(), program: r"C:\a.exe".into(), args: args.into(), ..Default::default() };
+        let j = Jumps { groups: vec![Group { name: "Favorites".into(), entries: (0..10).map(|i| e(&format!("f{i}"), &format!("{i}"))).collect() }], tasks: vec![e("Private", "--incognito")] };
+        let m = Menu::App("a".into(), Rc::new(j));
+        let v = items(&st, 0, 2000.0, &m);
+        assert_eq!(labels(&v)[..2], ["Favorites", "f0"]);
+        assert_eq!(labels(&v)[11..], ["Private", "Open", "Pin to the bar", "More…"]);
+        let low = items(&st, 0, 400.0, &m);
+        assert!(height(&low) <= 400.0 && labels(&low).contains(&"f0") && labels(&low).contains(&"Private"));
+        // Without anything of its own the menu is the one it always was.
+        let plain = items(&st, 0, 2000.0, &Menu::App("a".into(), Default::default()));
+        assert!(labels(&plain).contains(&"Hide from the bar") && !labels(&plain).contains(&"More…"));
+        assert!(labels(&items(&st, 0, 2000.0, &Menu::AppMore("a".into()))).contains(&"Hide from the bar"));
     }
 }

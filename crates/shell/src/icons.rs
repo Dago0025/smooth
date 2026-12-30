@@ -26,6 +26,10 @@ pub fn load(key: &str, window: Option<isize>) -> Option<Pixels> {
     if let Some(p) = key.strip_prefix(FACE) {
         return image::load(p, 128).ok();
     }
+    if let Some((file, index)) = smooth_core::jumps::icon_of(key) {
+        // Browsers keep the pictures of pages as files of their own.
+        return apps::icon_in(file, index, SIZE.load(Relaxed)).or_else(|| image::load(file, 96).ok());
+    }
     if key.starts_with("tray:") || key.is_empty() {
         return None;
     }

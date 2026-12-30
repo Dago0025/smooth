@@ -86,6 +86,18 @@ pub fn run(args: &[String]) -> Result<()> {
     }
 }
 
+/// What a browser or a file manager offers.
+fn jumps() -> smooth_core::jumps::Jumps {
+    use smooth_core::jumps::*;
+    let (folder, program) = (icon(r"C:\Windows\System32\imageres.dll", 3), r"C:\Windows\explorer.exe");
+    let entry = |title: &str, args: &str, icon: &str| Entry { title: title.into(), program: program.into(), args: args.into(), icon: icon.into(), ..Default::default() };
+    let places = |v: &[&str]| v.iter().map(|t| entry(t, t, &folder)).collect();
+    let groups = vec![
+        Group { name: "Favorites".into(), entries: places(&["Projects", "Downloads", "Invoices 2026"]) },
+        Group { name: "Recent".into(), entries: places(&["Pictures", "A folder with a name that is much too long for a menu"]) },
+    ];
+    Jumps { groups, tasks: vec![entry("New window", "", program), entry("New incognito window", "--incognito", program)] }.tidy()
+}
 fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let page = |s: &str| Page::ALL.into_iter().find(|p| format!("{p:?}").to_lowercase() == s);
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
@@ -306,7 +318,9 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Quick(Quick::Power)
         }
         "weather" => What::Weather,
-        "menu" => What::Menu(Menu::App("Notes".into())),
+        "menu" => What::Menu(Menu::App("Notes".into(), Default::default())),
+        "menu-app" => What::Menu(Menu::App("Notes".into(), Rc::new(jumps()))),
+        "menu-more" => What::Menu(Menu::AppMore("Notes".into())),
         "menu-start" => What::Menu(Menu::StartApp("Notes".into())),
         "menu-language" => What::Menu(Menu::Language),
         "menu-uninstall" => What::Menu(Menu::Uninstall("Notes".into())),
