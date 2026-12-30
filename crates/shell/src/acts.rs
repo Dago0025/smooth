@@ -46,7 +46,10 @@ impl App {
                 if matches!(at.slot, Slot::Bar(i) if self.panel().is_some_and(|p| grows_from(&self.st, p) != Some(i))) {
                     self.close(false);
                 }
-                self.open_menu(What::Menu(m), at.monitor, at.x, at.y)
+                match m {
+                    Menu::App(id, _) => self.app_menu(id, at),
+                    m => self.open_menu(What::Menu(m), at.monitor, at.x, at.y),
+                }
             }
             // It must not take the keyboard from whatever the screenshot is for.
             Act::Open(What::Shot) => self.open_soft(What::Shot, at.monitor, at.from),
@@ -69,6 +72,7 @@ impl App {
             Act::Launch(id) => self.launch(id, false),
             Act::Admin(id) => self.launch(id, true),
             Act::NewWindow(id) => self.launch(id, false),
+            Act::Jump(id, e) => self.jump(id, (*e).clone()),
             Act::Pin(id) => {
                 let mut v = self.st.own_pins().to_vec();
                 if !v.contains(&id) {
@@ -246,6 +250,9 @@ impl App {
                 self.show_tab(Tab::Chats, at);
             }
             Act::Hours => self.show_hours(at),
+            Act::Todo => {
+                self.show_tab(Tab::Todo, at);
+            }
             Act::WorkFor(name) => self.work_for(&name),
             Act::WorkStop(w) => self.work_stop(w),
             Act::WorkAgain(w) => self.work_again(w),
@@ -581,6 +588,32 @@ impl App {
         self.close(false);
         self.poke(id, Poke::Hop(STEP));
         wins::activate(w);
+    }
+    /// The menu of an app waits a moment for what the app offers, as nothing may move in it once it is there.
+    fn app_menu(&mut self, id: String, at: At) {
+        jobs::jumps(&self.link, id.clone(), self.st.whose(&id));
+        self.asked = Some((id, at.monitor, at.x, at.y));
+        self.later(Tick::Jumps, 250);
+    }
+    /// It has come, or it takes too long. What comes late is there the next time.
+    pub fn open_app_menu(&mut self) {
+        self.cancel(Tick::Jumps);
+        let Some((id, monitor, x, y)) = self.asked.take() else { return };
+        let j = self.jumps.get(&id).cloned().unwrap_or_default();
+        self.open_menu(What::Menu(Menu::App(id, j)), monitor, x, y);
+    }
+    fn jump(&mut self, id: String, e: smooth_core::jumps::Entry) {
+        self.expect();
+        self.close(false);
+        self.starts(&id);
+        let files = self.st.cfg.bar.files.clone();
+        util::thread("launch", move || {
+            if e.args.is_empty() && std::path::Path::new(&e.program).is_dir() {
+                crate::files::open(&e.program, files.as_ref());
+            } else {
+                smooth_platform::jumps::start(&id, &e);
+            }
+        });
     }
     fn launch(&mut self, id: String, admin: bool) {
         self.expect();

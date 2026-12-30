@@ -268,6 +268,16 @@ fn drawn(it: &IShellItem, px: i32) -> Option<Pixels> {
         p
     }
 }
+/// One of the icons in a file, by its number there.
+pub fn icon_in(file: &str, index: i32, px: i32) -> Option<Pixels> {
+    unsafe {
+        let mut h = HICON::default();
+        SHDefExtractIconW(&HSTRING::from(file), index, 0, Some(&mut h), None, px as u32).ok().ok()?;
+        let p = image::from_hicon(h);
+        let _ = DestroyIcon(h);
+        p.map(image::trim)
+    }
+}
 /// A small preview of a file: the picture itself, a page, a video frame, or else its icon.
 pub fn preview(path: &str, px: i32) -> Option<Pixels> {
     unsafe {

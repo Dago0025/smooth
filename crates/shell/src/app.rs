@@ -88,6 +88,8 @@ pub enum Tick {
     TrayClick,
     /// Give a tray app time to take focus or finish exiting.
     TrayMenu,
+    /// An app was not quick to say what it offers in its menu.
+    Jumps,
 }
 
 struct TrayMenu {
@@ -206,6 +208,10 @@ pub struct App {
     active: bool,
     tray_menu: Option<TrayMenu>,
     passing: Option<Passing>,
+    /// The app whose menu is about to open, the screen, and where.
+    pub asked: Option<(String, isize, f32, f32)>,
+    /// What the apps offered when they were last asked.
+    pub jumps: HashMap<String, Rc<smooth_core::jumps::Jumps>>,
     // The world outside.
     /// Screens covered by something that is full screen, and those where a window reaches the bar.
     pub covered: Vec<isize>,
@@ -322,6 +328,8 @@ impl App {
             soft: false,
             before: 0,
             passing: None,
+            asked: None,
+            jumps: HashMap::new(),
             active: false,
             tray_menu: None,
             covered: vec![],
@@ -786,6 +794,7 @@ impl App {
                 }
             }
             Tick::TrayMenu => self.tray_foreground(true),
+            Tick::Jumps => self.open_app_menu(),
         }
     }
 
@@ -1158,6 +1167,13 @@ impl App {
                 st.shortcuts = v;
                 self.mend_pins();
                 self.windows();
+            }
+            Msg::Jumps(id, j) => {
+                let now = self.asked.as_ref().is_some_and(|a| a.0 == id);
+                self.jumps.insert(id, Rc::new(j));
+                if now {
+                    self.open_app_menu();
+                }
             }
             Msg::Name(exe, name) => {
                 st.names.insert(exe, name);
@@ -1820,6 +1836,7 @@ impl App {
     pub fn open(&mut self, what: What, monitor: Option<isize>, from: Option<Rect>) {
         self.clear_tray_menu();
         self.close_menu();
+        self.asked = None;
         self.cancel(Tick::Unhover);
         // A screen that has just lost its bar cannot show anything.
         let monitor = monitor.filter(|m| self.screen(*m).is_some()).unwrap_or_else(|| match &self.shown.panel {
@@ -1951,6 +1968,7 @@ impl App {
     pub fn close(&mut self, back: bool) {
         self.clear_tray_menu();
         self.close_menu();
+        self.asked = None;
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
         if p.what == What::Switcher {
@@ -1994,6 +2012,7 @@ impl App {
         }
     }
     pub fn open_menu(&mut self, what: What, monitor: isize, x: f32, y: f32) {
+        self.asked = None;
         self.clear_tray_menu();
         self.shown.tip = None;
         self.cancel(Tick::Tip);

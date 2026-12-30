@@ -3,6 +3,18 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.6.11
+
+### New
+
+- A right click on an app in the bar shows what the app itself offers, as the taskbar of Windows does: a new or a private window in browsers, favourite
+  and recent folders in Arke, recent projects, documents opened last. Explorer, and a file manager without a list of its own, show the folders
+  pinned under *Quick access*. What is rarely needed for such an app, such as another icon or hiding it, is behind *More…*.
+
+### Better
+
+- When the pill says how many tasks are open, a click on it opens them. The clipboard next to it has a button of its own, and Win+V as before.
+
 ## 0.6.10
 
 ### New

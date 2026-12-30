@@ -9,6 +9,7 @@ pub mod clipboard;
 pub mod comics;
 pub mod files;
 pub mod image;
+pub mod jumps;
 pub mod keys;
 pub mod look;
 pub mod media;

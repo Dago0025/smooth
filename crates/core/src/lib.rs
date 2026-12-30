@@ -14,6 +14,7 @@ pub mod google_tasks;
 pub mod hours;
 pub mod i18n;
 pub mod ics;
+pub mod jumps;
 pub mod layout;
 pub mod look;
 pub mod looks;

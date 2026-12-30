@@ -8,6 +8,7 @@ use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
 use smooth_core::hours::{Log, Which};
 use smooth_core::ics::Event;
+use smooth_core::jumps::{Entry as Offer, Jumps};
 use smooth_core::release::{Release, Version};
 use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
@@ -60,7 +61,10 @@ pub enum Quick {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Menu {
-    App(String),
+    /// With what the app offers itself, as it was when the menu opened: nothing moves under the pointer.
+    App(String, Rc<Jumps>),
+    /// What is rarely needed of an app that fills its menu itself.
+    AppMore(String),
     StartApp(String),
     /// Which folder of Start an app should go to.
     ToFolder(String),
@@ -182,6 +186,8 @@ pub enum Act {
     Launch(String),
     Admin(String),
     NewWindow(String),
+    /// Something an app offers in its menu.
+    Jump(String, Rc<Offer>),
     Pin(String),
     Unpin(String),
     StartPin(String, bool),
@@ -220,6 +226,8 @@ pub enum Act {
     Chats,
     /// The same with the hours.
     Hours,
+    /// The same with what is to be done.
+    Todo,
     /// The client meant by the `@` in the field.
     WorkFor(String),
     WorkStop(Which),
@@ -768,6 +776,22 @@ impl State {
             _ => window().unwrap_or_default(),
         };
         FileManager { id: id.into(), name: self.app_name(id), program }
+    }
+    /// The names Windows may know an app by, to ask for what it offers in its menu.
+    pub fn whose(&self, id: &str) -> os::jumps::Who {
+        let folders = |exe: &str| exe.to_lowercase().ends_with("\\explorer.exe");
+        let explorer = id.eq_ignore_ascii_case(smooth_core::tasks::EXPLORER);
+        // The button of a file manager may hold windows of Explorer too.
+        let own = self.wins.iter().filter(|w| self.owner.get(&w.hwnd).is_some_and(|o| o == id) && (explorer || !folders(&w.exe)));
+        let pin = self.shortcuts.iter().filter(|s| s.file == id);
+        let mut ids: Vec<String> = vec![];
+        for n in own.map(|w| w.aumid.as_str()).chain(pin.map(|s| s.id.as_str())).chain([id]) {
+            if !n.is_empty() && !ids.iter().any(|i| i == n) {
+                ids.push(n.into());
+            }
+        }
+        let program = if explorer { String::new() } else { self.file_manager(id).program };
+        os::jumps::Who { ids, program, files: explorer || self.files() == Some(id) }
     }
     /// Whether the bar of a screen leaves out what is on the others.
     fn own_only(&self, monitor: isize) -> bool {
