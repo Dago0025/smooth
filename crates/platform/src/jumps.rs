@@ -68,8 +68,13 @@ fn read(who: &Who, names: &Names) -> Jumps {
         None if !who.files => out.groups.push(Group { name: names.recent.clone(), entries: documents(&ids, ADLT_RECENT, who) }),
         None => {}
     }
-    if who.files && out.groups.iter().all(|g| g.entries.is_empty()) {
-        out.groups = vec![Group { name: names.pinned.clone(), entries: pinned_folders() }];
+    // What is used often is no choice of anybody's; the pinned folders are.
+    let chosen = |f: &Vec<u8>| jumps::read(f).iter().any(|p| matches!(p, Part::Named(_, v) if !v.is_empty()));
+    if who.files && !file.as_ref().is_some_and(chosen) {
+        let pinned = pinned_folders();
+        if !pinned.is_empty() {
+            out.groups = vec![Group { name: names.pinned.clone(), entries: pinned }];
+        }
     }
     out.tidy()
 }
