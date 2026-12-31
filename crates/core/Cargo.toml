@@ -15,6 +15,9 @@ toml.workspace = true
 # For looking into files: textures of games, letters, Markdown, and the packed XML that presentations are made of. None of them brings much along.
 bcdec_rs = "0.2"
 mail-parser = { version = "0.11", default-features = false, features = ["full_encoding"] }
-miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+miniz_oxide.workspace = true
 pulldown-cmark = { version = "0.13", default-features = false }
 roxmltree = "0.21"
+
+[build-dependencies]
+miniz_oxide.workspace = true
