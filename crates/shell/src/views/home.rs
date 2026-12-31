@@ -19,6 +19,9 @@ const SHORT: f32 = 124.0;
 /// as the screen has room for.
 const EVENT: f32 = 40.0;
 const EVENTS: usize = 4;
+/// How high a week of the calendar is, and where the screen is too low for the longest month.
+const WEEK: f32 = 40.0;
+const LOW_WEEK: f32 = 36.0;
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
@@ -61,6 +64,7 @@ struct Parts {
     /// How tall the list under the tabs is.
     list: Option<f32>,
     events: usize,
+    week: f32,
 }
 impl Parts {
     fn height(&self, st: &State, weeks: usize) -> f32 {
@@ -76,7 +80,7 @@ impl Parts {
             y += if tabs(st).len() > 1 { 36.0 + 10.0 } else { 0.0 } + list + 10.0;
         }
         if st.cfg.home.calendar {
-            y += 34.0 + 22.0 + weeks as f32 * 40.0 + 8.0 + self.events as f32 * EVENT + 8.0 + 40.0 + PAD - 4.0;
+            y += 34.0 + 22.0 + weeks as f32 * self.week + 8.0 + self.events as f32 * EVENT + 8.0 + 40.0 + PAD - 4.0;
         }
         y
     }
@@ -85,9 +89,9 @@ impl Parts {
 /// list gets shorter. What is above the calendar leaves only for the whole month, and is back when that is closed.
 fn parts(st: &State, ctx: Ctx) -> Parts {
     let (h, room) = (&st.cfg.home, crate::layout::room(st, ctx));
-    let mut p = Parts { media: h.media && st.track.is_some(), timer: h.timer, list: tab(st).map(|_| SHORT), events: 1 };
+    let mut p = Parts { media: h.media && st.track.is_some(), timer: h.timer, list: tab(st).map(|_| SHORT), events: 1, week: WEEK };
     if whole(st) {
-        p = Parts { media: false, timer: false, list: None, events: 1 };
+        p = Parts { media: false, timer: false, list: None, events: 1, ..p };
     }
     if h.calendar && st.month {
         // As for the longest month, so that nothing comes and goes from one to the next.
@@ -99,6 +103,9 @@ fn parts(st: &State, ctx: Ctx) -> Parts {
         }
     }
     let weeks = weeks(st);
+    if p.height(st, weeks) > room {
+        p.week = LOW_WEEK;
+    }
     let more = ((room - p.height(st, weeks)) / EVENT).max(0.0) as usize;
     // The events come first: the list gives way to them.
     p.events = st.agenda(st.day).len().min(1 + more).max(1);
@@ -230,7 +237,7 @@ pub fn draw(ui: &mut Ui) {
         }
     }
     if st.cfg.home.calendar {
-        calendar(ui, a, parts.events, None);
+        calendar(ui, a, (parts.events, parts.week), None);
     }
 }
 
@@ -238,7 +245,7 @@ pub fn draw(ui: &mut Ui) {
 /// one turns its leaves.
 const WEEKS: usize = 6;
 fn month_events(st: &State, ctx: Ctx) -> (usize, f32) {
-    let rest = PAD + 34.0 + 22.0 + WEEKS as f32 * 40.0 + 8.0 + 8.0 + 40.0 + PAD - 4.0;
+    let rest = PAD + 34.0 + 22.0 + WEEKS as f32 * WEEK + 8.0 + 8.0 + 40.0 + PAD - 4.0;
     let most = ((crate::layout::room(st, ctx) - rest) / EVENT).max(1.0) as usize;
     let n = st.agenda(st.day).len().clamp(1, EVENTS).min(most);
     (n, rest + n as f32 * EVENT)
@@ -249,7 +256,7 @@ pub fn month_size(st: &State, ctx: Ctx) -> (f32, f32) {
 /// The month on its own, for the clock.
 pub fn month(ui: &mut Ui) {
     let a = ui.p.area().inset(PAD, PAD);
-    calendar(ui, a, month_events(ui.st, ui.ctx).0, Some(WEEKS));
+    calendar(ui, a, (month_events(ui.st, ui.ctx).0, WEEK), Some(WEEKS));
 }
 
 fn player_target(st: &State, source: &str) -> Option<Act> {
@@ -611,11 +618,11 @@ pub fn body(ui: &mut Ui) {
 }
 
 /// `fixed`: so many weeks of the whole month, whatever is chosen for the panel of the pill.
-fn calendar(ui: &mut Ui, mut a: Rect, events: usize, fixed: Option<usize>) {
+fn calendar(ui: &mut Ui, mut a: Rect, (events, high): (usize, f32), fixed: Option<usize>) {
     let (st, c) = (ui.st, ui.c);
     let (whole, weeks) = (fixed.is_some() || st.month, fixed.unwrap_or_else(|| weeks(st)));
     let today = st.today();
-    ui.out.leaves = Some(rect(a.x, a.y, a.w, 34.0 + 22.0 + weeks as f32 * 40.0));
+    ui.out.leaves = Some(rect(a.x, a.y, a.w, 34.0 + 22.0 + weeks as f32 * high));
     let mut head = a.cut_top(34.0);
     let alone = fixed.is_none() && self::whole(st);
     if alone {
@@ -651,10 +658,10 @@ fn calendar(ui: &mut Ui, mut a: Rect, events: usize, fixed: Option<usize>) {
         ui.center(weekday_short(first.add(i as i64).weekday()).trim_end_matches('.'), r, 11.5, 400, c.faint);
     }
     for week in 0..weeks {
-        for (i, r) in a.cut_top(40.0).inset(0.0, 1.0).columns(7, 4.0).into_iter().enumerate() {
+        for (i, r) in a.cut_top(high).inset(0.0, 1.0).columns(7, 4.0).into_iter().enumerate() {
             let d = first.add((week * 7 + i) as i64);
             let on = d == st.day;
-            let q = r.center(36.0, 36.0);
+            let q = r.center(36.0, r.h.min(36.0));
             if on {
                 ui.p.fill(q, 12.0, c.accent);
             } else if d == today {
@@ -879,7 +886,7 @@ mod tests {
         st.own = (8..15).map(|h| smooth_core::store::OwnEvent { title: "Lunch".into(), start: st.day.at(h * 60) }).collect();
         let ctx = screen(1080.0);
         let (list, total) = easel.draw(&st, ctx, size(&st, ctx), draw).day.unwrap();
-        assert_eq!((list.h, total), (4.0 * EVENT, 7.0 * EVENT));
+        assert_eq!((list.h, total), (7.0 * EVENT, 7.0 * EVENT), "all of them, where the screen has room");
         let rows = easel.draw(&st, ctx, (list.w, total), day).spots;
         assert_eq!(rows.iter().filter(|s| matches!(s.act, Act::EventDelete(_))).count(), 7);
     }

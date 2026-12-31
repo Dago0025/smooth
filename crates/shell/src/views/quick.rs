@@ -524,7 +524,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
     ui.icon_button(foot.cut_right(36.0), g::SETTINGS, tr("Settings"), Act::Open(What::Settings(Page::General)));
     ui.icon_button(foot.cut_right(36.0), g::LOCK, tr("Lock"), Act::Session(Session::Lock));
     if let Some(b) = &st.battery {
-        ui.spot(rect(foot.x - 4.0, foot.y + 2.0, 130.0, foot.h - 4.0), tr("Battery"), 12.0, Act::Open(What::Quick(Quick::Power)));
+        ui.spot(rect(foot.x - 4.0, foot.y, 130.0, foot.h), tr("Battery"), 12.0, Act::Open(What::Quick(Quick::Power)));
         ui.p.icon(battery_glyph(b), foot.cut_left(24.0), 18.0, battery_color(b, &c, c.text));
         foot.cut_left(6.0);
         let left = b.minutes.map(|m| format!(" · {}", smooth_core::i18n::span(m as i64 * 60))).unwrap_or_default();
