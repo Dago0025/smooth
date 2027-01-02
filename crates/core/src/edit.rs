@@ -139,7 +139,7 @@ impl TextBox {
         let clean = Self::clean_line(s);
         let (a, b) = self.selection();
         // Nothing that is typed here is longer; a whole log pasted by mistake is.
-        let most = if self.long { 10_000 } else { 2000 };
+        let most: usize = if self.long { 10_000 } else { 2000 };
         let clean: String = clean.chars().take(most.saturating_sub(self.len() - (b - a))).collect();
         self.replace(a, b, &clean);
     }
