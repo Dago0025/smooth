@@ -420,6 +420,7 @@ impl App {
             Act::Tab(t) => {
                 self.set_field(None);
                 self.st.tab = t;
+                self.works_seen();
                 if self.screen(at.monitor).is_some_and(|s| crate::views::crowded_out(&self.st, s.ctx)) {
                     self.st.month = false;
                 }
@@ -438,8 +439,16 @@ impl App {
                     self.st.toast = None;
                     self.dirty |= topic::NOTES;
                 }
-                self.show_tab(Tab::Agents, at);
+                if self.show_tab(Tab::Agents, at) {
+                    self.set_field(Some(Field::Ask));
+                }
             }
+            Act::AskTo(t) => {
+                self.set(|c| c.works.to = t);
+                self.set_field(Some(Field::Ask));
+                self.dirty |= topic::VIEW;
+            }
+            Act::AskFor(name) => self.ask_for(&name),
             Act::Antigravity(on) => self.antigravity(on),
             Act::Todo => {
                 self.show_tab(Tab::Todo, at);
@@ -1164,6 +1173,7 @@ impl App {
         match f {
             Field::Search | Field::Filter | Field::Clips | Field::Find => {}
             Field::Work => self.take_line(),
+            Field::Ask => self.ask(&text),
             Field::Notes => {
                 if self.notes_in(&text) {
                     clear(self);

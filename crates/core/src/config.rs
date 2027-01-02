@@ -85,6 +85,10 @@ choice!(
     Detail { Rings, Apart, Numbers, Marks, Names }
 );
 choice!(
+    /// Who is asked in the tab for the agents: the app of Claude, Claude Code in it, or Antigravity.
+    Target { Claude, Code, Antigravity }
+);
+choice!(
     /// Which news of the agents in a program the pill tells: none, only when one cannot go on alone, or also when one is done.
     Agents { Off, Needed, All }
 );
@@ -330,8 +334,10 @@ pub struct Works {
     pub antigravity: bool,
     /// The folder with the notes the agents keep about the projects; empty for none.
     pub notes: String,
-    /// The pill says so when one is done.
+    /// The pill says so when one is done, until somebody has looked.
     pub tell: bool,
+    /// Who was asked the last time.
+    pub to: Target,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1319,7 +1325,7 @@ impl Default for Hours {
 }
 impl Default for Works {
     fn default() -> Self {
-        Self { tab: false, antigravity: false, notes: String::new(), tell: true }
+        Self { tab: false, antigravity: false, notes: String::new(), tell: true, to: Target::Claude }
     }
 }
 impl Default for WeatherCfg {

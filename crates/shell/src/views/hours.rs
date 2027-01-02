@@ -58,7 +58,7 @@ pub fn draw(ui: &mut Ui, mut a: Rect) {
     a.cut_bottom(6.0);
     let names = st.names();
     if !names.is_empty() {
-        return choice(ui, a, &names);
+        return choice(ui, a, &names, Act::WorkFor);
     }
     let rows = st.log.shown(st.day, st.now).len();
     if rows == 0 {
@@ -69,7 +69,7 @@ pub fn draw(ui: &mut Ui, mut a: Rect) {
 }
 
 /// The names that `@` can mean, right above the field.
-fn choice(ui: &mut Ui, mut a: Rect, names: &[String]) {
+pub fn choice(ui: &mut Ui, mut a: Rect, names: &[String], act: fn(String) -> Act) {
     let (c, on) = (ui.c, ui.st.named.min(names.len() - 1));
     let fit = ((a.h - 8.0) / NAME).floor().max(1.0) as usize;
     let n = names.len().min(fit);
@@ -86,7 +86,7 @@ fn choice(ui: &mut Ui, mut a: Rect, names: &[String]) {
         if i + 1 == from + n && names.len() > n {
             ui.right(&format!("{}/{}", on + 1, names.len()), r.inset(12.0, 0.0), 12.0, 400, c.faint);
         }
-        ui.spot(r, name, 10.0, Act::WorkFor(name.clone())).role = Role::Radio(i == on);
+        ui.spot(r, name, 10.0, act(name.clone())).role = Role::Radio(i == on);
     }
 }
 

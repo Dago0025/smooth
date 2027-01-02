@@ -2,14 +2,15 @@
 //! Both folders are watched, so nothing is asked for while nobody works.
 use crate::app::{file, App, Tick};
 use crate::jobs::{self, Link, Msg};
-use crate::state::To;
+use crate::state::{Field, Tab, To, What};
 use crate::views::topic;
 use smooth_core::agents::Phase;
-use smooth_core::config::{Config, Works};
+use smooth_core::config::{Config, Target, Works};
 use smooth_core::date::Date;
+use smooth_core::edit::TextBox;
 use smooth_core::i18n::{pair, tr};
-use smooth_core::store::write_atomic;
-use smooth_core::works::{self as w, Session, Work};
+use smooth_core::store::{self, write_atomic};
+use smooth_core::works::{self as w, Ended, Project, Session, Who, Work};
 use smooth_platform::files::{watch, Watch};
 use smooth_platform::util;
 use std::io::{Read, Write};
@@ -24,12 +25,16 @@ pub const CONNECT: &str = "--agents";
 #[derive(Default)]
 pub struct Desk {
     watches: Vec<Watch>,
-    /// There was a first look, so what is different is news.
-    known: bool,
+    /// What had ended before was read.
+    ready: bool,
 }
 
 fn sessions() -> PathBuf {
     file("agents")
+}
+/// What was finished, and whether anybody has seen it.
+fn ended() -> PathBuf {
+    file("ended.json")
 }
 fn index(notes: &str) -> PathBuf {
     Path::new(notes).join("INDEX.md")
@@ -113,9 +118,9 @@ pub fn set_up(folder: &str) -> Result<String, String> {
     Ok(said.join("\n"))
 }
 
-fn read(cfg: &Works) -> Vec<Work> {
+fn read(cfg: &Works) -> (Vec<Work>, Vec<Project>) {
     let now = util::now();
-    let mut all = vec![];
+    let (mut all, mut projects) = (vec![], vec![]);
     if cfg.antigravity {
         for f in std::fs::read_dir(sessions()).into_iter().flatten().flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "json")) {
             let Some(s) = std::fs::read_to_string(&f).ok().and_then(|t| serde_json::from_str::<Session>(&t).ok()) else { continue };
@@ -127,18 +132,23 @@ fn read(cfg: &Works) -> Vec<Work> {
     }
     if !cfg.notes.is_empty() {
         let today = Date::of(util::to_local(now));
-        for name in w::busy(&std::fs::read_to_string(index(&cfg.notes)).unwrap_or_default(), today) {
+        let index = std::fs::read_to_string(index(&cfg.notes)).unwrap_or_default();
+        projects = w::projects(&index);
+        for name in w::busy(&index, today) {
             let f = Path::new(&cfg.notes).join(&name).join("memory.md");
             let written = f.metadata().and_then(|m| m.modified()).ok().and_then(|t| Some(t.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64));
             all.extend(std::fs::read_to_string(&f).ok().and_then(|t| w::of_notes(&name, &t, now, written.unwrap_or(now), util::to_utc)));
         }
     }
     w::sort(&mut all);
-    all
+    (all, projects)
 }
 fn look(link: &Link, cfg: &Works) {
     let (link, cfg, turn) = (link.clone(), cfg.clone(), jobs::WORKS.next());
-    util::thread("works", move || link.send(Msg::Works(turn, read(&cfg))));
+    util::thread("works", move || {
+        let (all, projects) = read(&cfg);
+        link.send(Msg::Works(turn, all, projects))
+    });
 }
 
 impl App {
@@ -156,9 +166,10 @@ impl App {
     pub fn look_at_works(&mut self) {
         if self.st.cfg.works.tab {
             look(&self.link, &self.st.cfg.works);
-        } else if !self.st.works.is_empty() {
+        } else if !self.st.works.is_empty() || !self.st.ended.unseen.is_empty() {
             jobs::WORKS.next();
             self.st.works.clear();
+            self.st.ended.unseen.clear();
             self.dirty |= topic::PILL | topic::NOTES;
         }
     }
@@ -168,27 +179,85 @@ impl App {
             self.after(Tick::Works, 0);
         }
     }
-    pub fn works(&mut self, now: Vec<Work>) {
-        let known = std::mem::replace(&mut self.desk.known, true);
-        let was = std::mem::replace(&mut self.st.works, now);
-        if was == self.st.works {
+    pub fn works(&mut self, mut now: Vec<Work>, projects: Vec<Project>) {
+        self.st.projects = projects;
+        let first = !self.desk.ready && !ended().is_file();
+        if !self.desk.ready {
+            (self.desk.ready, self.st.ended) = (true, store::load(&ended()));
+        }
+        let was = self.st.ended.clone();
+        let news = self.st.ended.look(&now, first);
+        if !self.st.cfg.works.tell {
+            self.st.ended.unseen.clear();
+        }
+        // Whoever has the list before them sees it there.
+        if self.panel() == Some(&What::Home) && self.st.tab == Tab::Agents {
+            self.st.fresh.append(&mut self.st.ended.unseen);
+        }
+        if was != self.st.ended || first {
+            let _ = store::save(&ended(), &self.st.ended);
+        }
+        Ended::with(&mut now, &[&self.st.ended.unseen[..], &self.st.fresh[..]].concat());
+        if was == self.st.ended && now == self.st.works {
             return;
         }
+        self.st.works = now;
         self.dirty |= topic::PILL | topic::NOTES;
-        if !known || !self.st.cfg.works.tell || self.quiet() {
-            return;
-        }
-        let Some((who, phase)) = w::news(&was, &self.st.works).into_iter().max_by_key(|w| w.phase == Phase::Failed).map(|w| (w.who, w.phase)) else { return };
-        // Whoever is looking at it knows.
-        if self.st.app_behind(who).is_some_and(|a| self.st.owner.get(&self.st.active) == Some(&a.id)) {
-            return;
-        }
+        let Some(e) = news.iter().max_by_key(|e| e.failed).filter(|_| self.st.cfg.works.tell && !self.quiet()) else { return };
         // Not what it was about: everybody can see the bar.
-        self.say(who.name(), crate::views::bar::doing(phase));
+        self.say(e.who.name(), crate::views::bar::doing(if e.failed { Phase::Failed } else { Phase::Done }));
         if let Some(t) = &mut self.st.toast {
             t.to = To::Works;
         }
     }
+    /// The panel or another tab was opened. If it is the one for the agents, what has ended is seen.
+    pub fn works_seen(&mut self) {
+        if self.panel() != Some(&What::Home) || self.st.tab != Tab::Agents || !self.st.cfg.works.tab {
+            return;
+        }
+        // Marked as new for as long as it is open.
+        self.st.fresh = std::mem::take(&mut self.st.ended.unseen);
+        if !self.st.fresh.is_empty() {
+            let _ = store::save(&ended(), &self.st.ended);
+            self.dirty |= topic::PILL | topic::NOTES;
+        }
+    }
+
+    /// Hands on what is in the field. Claude has addresses for it; there it waits in the field of the app until it is sent.
+    /// Antigravity has none, so it goes through the clipboard.
+    pub fn ask(&mut self, text: &str) {
+        let (words, project) = w::request(text, &self.st.projects);
+        if words.is_empty() {
+            return;
+        }
+        let to = self.st.cfg.works.to;
+        let who = if to == Target::Antigravity { Who::Antigravity } else { Who::Claude };
+        let link = w::link(to, &words, project);
+        let app = self.st.app_behind(who).map(|a| a.id.clone());
+        let done = match (&link, &app) {
+            (Some(l), _) => util::open(l),
+            (None, Some(_)) => self.copy(&words),
+            (None, None) => false,
+        };
+        if !done {
+            return self.say(tr("That did not work"), &tr("{} was not found on this computer").replace("{}", who.name()));
+        }
+        self.st.drafts.remove(&Field::Ask);
+        self.close(false);
+        if let (None, Some(id)) = (link, app) {
+            self.show(&id);
+            self.say(who.name(), tr("Copied. Paste it there with Ctrl+V"));
+        }
+    }
+    /// This is the project meant by `@` and what follows it.
+    pub fn ask_for(&mut self, name: &str) {
+        let line = w::named(self.st.draft(Field::Ask), name);
+        self.set_field(Some(Field::Ask));
+        self.st.drafts.insert(Field::Ask, TextBox { long: true, ..TextBox::new(&line) });
+        self.st.named = 0;
+        self.dirty |= topic::EDIT;
+    }
+
     pub fn antigravity(&mut self, on: bool) {
         match if on { connect() } else { disconnect() } {
             Ok(()) => {
@@ -219,7 +288,6 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use smooth_core::works::Who;
 
     /// As if they had been told by the two sources.
     #[test]
@@ -230,9 +298,9 @@ mod tests {
         let (day, clock) = (Date::of(now).key(), smooth_core::date::clock(smooth_core::date::minutes(now), true));
         std::fs::write(dir.join("INDEX.md"), format!("| **SITE** | `x` | [`SITE/memory.md`](file:///x) | 🚧 Online | {day} |\n")).unwrap();
         std::fs::write(dir.join(r"SITE").join("memory.md"), format!("# S\n> **🚧 Lavoro in corso**: [{day} {clock} · Claude cloud] Menu — passo: 2/5\n")).unwrap();
-        let all = read(&Works { notes: dir.to_string_lossy().into(), antigravity: false, ..Default::default() });
+        let (all, projects) = read(&Works { notes: dir.to_string_lossy().into(), antigravity: false, ..Default::default() });
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(all.len(), 1);
+        assert_eq!((all.len(), projects.len()), (1, 1));
         assert_eq!((all[0].who, all[0].step, all[0].phase), (Who::Claude, Some((2, 5)), Phase::Working));
         assert!((util::now() - all[0].at).abs() < 120, "the time on the clock here");
     }

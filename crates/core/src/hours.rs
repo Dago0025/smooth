@@ -185,7 +185,7 @@ fn after<'t>(text: &'t str, name: &str) -> Option<&'t str> {
 }
 
 /// What stands before the last `@` that begins a word, and what follows it.
-fn mention(text: &str) -> Option<(&str, &str)> {
+pub(crate) fn mention(text: &str) -> Option<(&str, &str)> {
     let at = text.char_indices().rev().find(|(i, c)| *c == '@' && !text[..*i].ends_with(|c: char| !c.is_whitespace()))?.0;
     Some((&text[..at], &text[at + 1..]))
 }

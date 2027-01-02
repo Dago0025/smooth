@@ -4,7 +4,7 @@ use smooth_compose::Bitmap;
 use smooth_core::agents::{Agent, Maker, Phase};
 use smooth_core::calendars::{self, Day};
 use smooth_core::color::{Color, Contrast, Palette};
-use smooth_core::config::{Agents, Animations, AppsOn, AtRest, Border, Calendar, Config, Corner, DateShows, FileManager, Hide, Island, Previews, Profile, Saving, Several, Tool, TrayDrop};
+use smooth_core::config::{Agents, Animations, AppsOn, AtRest, Border, Calendar, Config, Corner, DateShows, FileManager, Hide, Island, Previews, Profile, Saving, Several, Target, Tool, TrayDrop};
 use smooth_core::date::{countdown, minutes, Date};
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Town, Weather};
@@ -20,7 +20,7 @@ use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
 use smooth_core::tasks::{Aside, Task};
 use smooth_core::usage::Plan;
-use smooth_core::works::{Who, Work};
+use smooth_core::works::{End, Ended, Project, Who, Work};
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
 use std::cell::{Cell, RefCell};
@@ -186,6 +186,8 @@ pub enum Field {
     Client,
     /// The folder with the notes about the projects.
     Notes,
+    /// What Claude or Antigravity should do.
+    Ask,
     Agenda,
     Timer,
     /// When to switch the computer off.
@@ -348,6 +350,9 @@ pub enum Act {
     Hours,
     /// The same with the agents of Claude and Antigravity.
     Works,
+    /// Who is asked next, and the project meant by the `@` in the field.
+    AskTo(Target),
+    AskFor(String),
     /// Be told by Antigravity what it does, or no longer.
     Antigravity(bool),
     /// The same with what is to be done.
@@ -658,6 +663,8 @@ pub enum Pill {
 /// What it says when none of that is the case; again the first that applies.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Rest {
+    /// Agents have finished so many things. Who it was, if it was one, and whether that one has failed.
+    Ended(usize, Option<(Who, bool)>),
     /// Later today: when it starts, and its title.
     Event(i64, String),
     /// Things to do, and how many of them should have been done by now.
@@ -936,6 +943,10 @@ pub struct State {
     pub hooked: bool,
     /// What the agents of Claude and Antigravity are working on, and what they have done today.
     pub works: Vec<Work>,
+    /// What was finished and nobody has seen, and what was so until the tab was opened.
+    pub ended: Ended,
+    pub fresh: Vec<End>,
+    pub projects: Vec<Project>,
     pub autostart: bool,
     /// This is the copy that `--install` made.
     pub installed: bool,
@@ -1131,6 +1142,9 @@ impl State {
             claude_ready: false,
             hooked: false,
             works: vec![],
+            ended: Default::default(),
+            fresh: vec![],
+            projects: vec![],
             autostart: false,
             installed: false,
             settings_at: (0.0, 0.0),
@@ -1705,6 +1719,11 @@ impl State {
         events.chain(own)
     }
     pub fn rest(&self) -> Rest {
+        match &self.ended.unseen[..] {
+            [] => {}
+            [e] => return Rest::Ended(1, Some((e.who, e.failed))),
+            all => return Rest::Ended(all.len(), None),
+        }
         let tonight = self.today().add(1).at(0);
         if let Some((start, title)) = self.timed().filter(|e| e.0 > self.now && e.0 < tonight).min_by_key(|e| e.0) {
             return Rest::Event(start, title.into());
@@ -1797,10 +1816,11 @@ impl State {
     }
     /// The names on offer while one is called with `@`.
     pub fn names(&self) -> Vec<String> {
-        if self.field != Some(Field::Work) {
-            return vec![];
+        match self.field {
+            Some(Field::Work) => smooth_core::hours::meant(self.draft(Field::Work), &self.clients()),
+            Some(Field::Ask) => smooth_core::works::meant(self.draft(Field::Ask), &self.projects.iter().map(|p| p.name.clone()).collect::<Vec<_>>()),
+            _ => vec![],
         }
-        smooth_core::hours::meant(self.draft(Field::Work), &self.clients())
     }
     /// The day on show, or its week: where it begins and how many days it has.
     pub fn work_span(&self, week: bool) -> (Date, i64) {

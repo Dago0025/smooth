@@ -434,6 +434,13 @@ Both folders are watched, and nothing is asked for while nobody works. While som
 a word, or three for a long command and for the notes, it counts as stopped. In the pill there is only a number, and the message that one is done names nobody but the program: the names of projects are often
 those of clients, and a shared screen shows the bar.
 
+What has ended is kept in `ended.json` until the tab is opened, together with what was told already. So it is news exactly once: also after a restart, when it ended
+in between, and when it has left the notes because the day is over. Every conversation counts its questions, and every project names its newest entry; that tells one end from the next.
+
+Requests go to the app of Claude by its addresses, `claude://claude.ai/new`, `claude://cowork/new` with a folder, and `claude://code/new`. They fill the field and send nothing,
+which is as it should be: the user reads it once more, and the app asks before it uses a folder. Antigravity has no such address, so the words go through the clipboard. Its command line could work in
+the background, but refuses whatever needs a permission without saying so, which would look like work that was done. The projects behind `@` are the rows of the index.
+
 ## The light around the pill
 
 `State::soon` says that the pill shows an event that begins within half an hour. `Glass::light` then fades in two visuals made only once they are needed: a nine-grid
@@ -769,6 +776,7 @@ In `%LOCALAPPDATA%\Smooth` (or the folder in `SMOOTH_HOME`):
 | `config.toml` | settings; read again when somebody else changes it; a wrong value falls back alone, an unreadable file is kept as `config.broken.toml` |
 | `todos.json`, `events.json`, `hours.json`, `stash.json`, `screen.json` | your data; `stash.json` is sealed |
 | `agents` | what Antigravity has told about each conversation; a file goes half a day after the last word |
+| `ended.json` | what agents have finished and nobody has seen, and what was told already |
 | `habits.json` | what was chosen in the search for which letters: the last 400, only apps, tools and pages of the settings |
 | `stash` | the pictures that were copied |
 | `taskbar.txt` | there only while the taskbar is hidden |

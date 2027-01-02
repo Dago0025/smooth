@@ -2002,9 +2002,9 @@ impl App {
             // Not at once, as many write in pieces.
             // It writes several files, one after the other.
             Msg::MoreWorks => self.after(Tick::Works, 300),
-            Msg::Works(turn, now) => {
+            Msg::Works(turn, now, projects) => {
                 if jobs::WORKS.counts(turn) {
-                    self.works(now);
+                    self.works(now, projects);
                 }
             }
             Msg::MoreLimits => self.after(Tick::Limits, 1000),
@@ -2943,6 +2943,9 @@ impl App {
         // Choosing the page that is there already ends a search for a setting.
         if fresh || was || matches!(what, What::Settings(_)) {
             self.prepare(&what);
+        }
+        if fresh {
+            self.works_seen();
         }
         self.dirty |= topic::VIEW;
         // A game can keep recentering the pointer until it loses foreground focus.

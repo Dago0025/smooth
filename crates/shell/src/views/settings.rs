@@ -1628,6 +1628,7 @@ mod tests {
             "feeds.new_events",
             "hours.clients",
             "works.antigravity",
+            "works.to",
             "works.notes",
             "ai.sources",
             "ai.accounts",

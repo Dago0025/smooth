@@ -1360,6 +1360,7 @@ impl App {
             What::Start => Some(Field::Search),
             What::Clips => Some(Field::Clips),
             What::Home if self.st.tab == Tab::Hours && self.st.cfg.home.hours => Some(Field::Work),
+            What::Home if self.st.tab == Tab::Agents && self.st.cfg.works.tab => Some(Field::Ask),
             What::Settings(_) => Some(Field::Find),
             _ => None,
         }
@@ -1387,7 +1388,7 @@ impl App {
         self.commit_field();
         self.st.field = f;
         if let Some(f) = f {
-            self.st.drafts.entry(f).or_default();
+            self.st.drafts.entry(f).or_default().long = f == Field::Ask;
         } else if let Some(h) = self.keyboard.take() {
             let _ = win::keyboard(h, false);
             self.make_room(h, None);
@@ -1515,6 +1516,7 @@ impl App {
             Field::Filter => self.filter_switcher(),
             Field::Clips => self.first_clip(),
             Field::FolderApps => self.dirty |= topic::VIEW,
+            Field::Ask => self.st.named = 0,
             Field::Work => {
                 self.st.named = 0;
                 // Nothing is left of the line that was to be changed.
@@ -1566,8 +1568,8 @@ impl App {
             VK_ESCAPE if self.st.peek && self.panel() == Some(&What::Clips) => return self.peek(),
             VK_ESCAPE => {
                 match self.st.field {
-                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::Find | Field::FolderApps | Field::Work) => {
-                        self.st.drafts.insert(f, TextBox::default());
+                    Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::Find | Field::FolderApps | Field::Work | Field::Ask) => {
+                        self.st.drafts.insert(f, TextBox { long: f == Field::Ask, ..Default::default() });
                         self.dirty |= topic::EDIT;
                         self.edited(f);
                     }
@@ -1587,7 +1589,10 @@ impl App {
                 if matches!(k, VK_UP | VK_DOWN) {
                     self.next_name(k == VK_UP);
                 } else if let Some(name) = self.st.names().get(self.st.named) {
-                    self.work_for(name);
+                    match self.st.field {
+                        Some(Field::Ask) => self.ask_for(name),
+                        _ => self.work_for(name),
+                    }
                 }
                 return;
             }
