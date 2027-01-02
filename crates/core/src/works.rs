@@ -613,7 +613,7 @@ mod tests {
     #[test]
     fn says_how_many_or_how_far() {
         let (a, b) = (work("a", "1", Phase::Working), work("b", "1", Phase::Done));
-        assert_eq!((count(&[a.clone(), b.clone()]), count(&[b.clone()])), (Some("1".into()), None));
+        assert_eq!((count(&[a.clone(), b.clone()]), count(std::slice::from_ref(&b))), (Some("1".into()), None));
         assert_eq!(count(&[Work { step: Some((3, 7)), ..a }, b]).as_deref(), Some("3/7"));
     }
     #[test]
