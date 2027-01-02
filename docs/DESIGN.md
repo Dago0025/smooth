@@ -416,6 +416,24 @@ screen, so the pill shows only the time; the client is in the bubble.
 
 The columns are those of the sheet of COMPILATORE ORE, and rounding is done for each client and day, not for each line.
 
+## Agents
+
+`core/works.rs` knows what Claude and Antigravity are working on, `shell/works.rs` gets it, `views/works.rs` is the tab. It stands apart from `core/agents.rs`, which is about
+programs that write down themselves how their agents are, so that a new version of the official one meets as little of it as possible.
+
+Antigravity has hooks: commands it runs before and after every tool, before every answer and at the end of a turn. Ours is `smooth --agent-hook`, in the group `smooth` of
+`~/.gemini/config/hooks.json`. It answers first, with what changes nothing, as Antigravity waits for it, and then brings the file of that conversation in `agents` up to date. Helpers
+work at the same time, so a lock on the file `turn` lets one in after the other. Kept are the first line of what was asked, the name of the folder, the number of tools and the name of the one that
+runs. There is no hook for a question or a permission. A tool that runs for longer than a minute shows since when, which is the only hint there is.
+
+Claude in the cloud does not run hooks of this computer. But the agents keep notes about every project, in a folder with an `INDEX.md` and a `memory.md` for each. A line there
+says what is being worked on, `[2027-01-02 12:59 · Claude cloud] Title — passo: 3/7; prossimo: …`, and the newest entry of the log what was finished today. Of the index only the rows with the
+sign for work or the date of today matter, so that one or two files are read and not a hundred. Nothing is ever written there.
+
+Both folders are watched, and nothing is asked for while nobody works. While somebody does, there is one look a minute, as an agent that dies says nothing: after half an hour without
+a word, or three for a long command and for the notes, it counts as stopped. In the pill there is only a number, and the message that one is done names nobody but the program: the names of projects are often
+those of clients, and a shared screen shows the bar.
+
 ## The light around the pill
 
 `State::soon` says that the pill shows an event that begins within half an hour. `Glass::light` then fades in two visuals made only once they are needed: a nine-grid
@@ -750,6 +768,7 @@ In `%LOCALAPPDATA%\Smooth` (or the folder in `SMOOTH_HOME`):
 | `clients.txt` | a list of clients to take into the settings at the next start; then it is gone |
 | `config.toml` | settings; read again when somebody else changes it; a wrong value falls back alone, an unreadable file is kept as `config.broken.toml` |
 | `todos.json`, `events.json`, `hours.json`, `stash.json`, `screen.json` | your data; `stash.json` is sealed |
+| `agents` | what Antigravity has told about each conversation; a file goes half a day after the last word |
 | `habits.json` | what was chosen in the search for which letters: the last 400, only apps, tools and pages of the settings |
 | `stash` | the pictures that were copied |
 | `taskbar.txt` | there only while the taskbar is hidden |
@@ -767,7 +786,7 @@ Every file is written next to the old one and then swapped in, so a power cut le
 
 - `smooth --try` starts beside the taskbar and takes no keys.
 - `smooth --render <view> out.png [light] [pl|ru] [scale=1.5] [scroll=300] [set=status.seconds=true] [wall=picture.jpg]` paints one view with made-up data and no window: `bar`, `home`,
-  `month`, `calendar`, `notes`, `notes-many`, `note`, `start`, `start-insert`, `start-new-folder`, `start-folders`, `start-folder`, `start-rename`, `search`, `clips`, `clips-pictures`, `clips-large`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `settings-look`, `widget-ai`, `pill-timer`, `pill-weather`, `pill-music-lyrics`, `lyrics`, `bar-quiet`, `update`, `updating`…
+  `month`, `calendar`, `notes`, `notes-many`, `works`, `pill-works`, `note`, `start`, `start-insert`, `start-new-folder`, `start-folders`, `start-folder`, `start-rename`, `search`, `clips`, `clips-pictures`, `clips-large`, `shot`, `quick`, `wifi`, `sound`, `weather`, `switcher`, `settings-look`, `widget-ai`, `pill-timer`, `pill-weather`, `pill-music-lyrics`, `lyrics`, `bar-quiet`, `update`, `updating`…
 - `smooth --render layers <folder> <view>…` takes views apart: the content without the glass, icons on their own, and `layers.json` with where it all goes.
   Views can have a value there, such as `pill-volume:0.4` or `search:timer 10`. Pictures and the film are put together from these.
 - `SMOOTH_HOME` is the data folder. Two copies with different folders can run at once.

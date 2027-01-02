@@ -57,6 +57,7 @@ pub mod toast;
 pub mod tray_menu;
 pub mod usage;
 pub mod wheel;
+pub mod works;
 pub mod zip;
 
 pub use smooth_shapes::{color, geom, rect, Rect};

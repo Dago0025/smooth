@@ -290,6 +290,15 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Home
         }
+        "works" | "works-empty" => {
+            works(st);
+            st.tab = Tab::Agents;
+            if name == "works-empty" {
+                st.works.clear();
+                st.notes.retain(|n| n.app != "Claude");
+            }
+            What::Home
+        }
         "chats" => {
             st.tab = Tab::Chats;
             What::Home
@@ -635,6 +644,11 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                     }
                     "agent" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Question)]),
                     "agents" => st.agents = Some(vec![agent("Dark theme for the settings", Phase::Working), agent("Release notes", Phase::Working)]),
+                    "works" => works(st),
+                    "works-one" => {
+                        works(st);
+                        st.works.truncate(1);
+                    }
                     "agent-copilot" => st.agents = Some(vec![Agent { by: Maker::Copilot, ..agent("Dark theme for the settings", Phase::Approval) }]),
                     "code" => {}
                     "music-line" => st.cfg.pill.progress = true,
@@ -923,6 +937,35 @@ fn new_version(newer: bool) -> Update {
     let version = if newer { Version(own.0, own.1 + 1, 0) } else { own };
     let release = Release { version, notes, url: String::new(), size: 1, sum: String::new(), page: String::new() };
     Update { release: Some(release), stage: Stage::Rest, looked: Some(Date::new(2026, 5, 14).at(16 * 60)) }
+}
+
+/// What Claude and Antigravity are doing, and a notification.
+fn works(st: &mut State) {
+    use smooth_core::works::{Who, Work};
+    st.cfg.works.tab = true;
+    let now = os::util::now();
+    let work = |who, project: &str, title: &str, phase, ago: i64| Work {
+        id: project.into(),
+        who,
+        title: title.into(),
+        project: project.into(),
+        phase,
+        step: None,
+        tools: 0,
+        tool: None,
+        next: String::new(),
+        at: now - ago * 60,
+    };
+    st.works = vec![
+        Work { step: Some((3, 7)), next: "Check the menu on a phone".into(), ..work(Who::Claude, "Notes", "Dark theme for the settings", Phase::Working, 4) },
+        Work { tools: 14, tool: Some(("run command".into(), now - 190)), ..work(Who::Antigravity, "Harbour", "Move the texts of the home page into files", Phase::Working, 3) },
+        work(Who::Claude, "Orchard", "Import of the old articles", Phase::Idle, 260),
+        Work { next: "Merge it".into(), ..work(Who::Claude, "Lighthouse", "Release notes", Phase::Done, 95) },
+    ];
+    let mut note = st.notes[0].clone();
+    (note.id, note.app, note.aumid, note.face, note.source, note.chat) = (900, "Claude".into(), "Claude_x!Claude".into(), None, None, None);
+    (note.title, note.body, note.at) = ("Dark theme for the settings".into(), "The second variant is ready to look at.".into(), now - 300);
+    st.notes.insert(0, note);
 }
 
 fn agent(title: &str, phase: Phase) -> Agent {

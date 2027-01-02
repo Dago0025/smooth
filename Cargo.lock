@@ -235,7 +235,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "smooth-compose"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "smooth-motion",
  "smooth-shapes",
@@ -246,7 +246,7 @@ dependencies = [
 
 [[package]]
 name = "smooth-core"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "bcdec_rs",
  "mail-parser",
@@ -261,11 +261,11 @@ dependencies = [
 
 [[package]]
 name = "smooth-motion"
-version = "0.7.2"
+version = "0.7.3"
 
 [[package]]
 name = "smooth-platform"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "smooth-core",
  "webview2-com",
@@ -277,14 +277,14 @@ dependencies = [
 
 [[package]]
 name = "smooth-shapes"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "smooth-shell"
-version = "0.7.2"
+version = "0.7.3"
 dependencies = [
  "serde_json",
  "smooth-compose",

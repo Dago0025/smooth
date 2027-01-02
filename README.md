@@ -42,6 +42,7 @@ the home panel:
 - to-do list, notifications, calendar. “Dentist at 3 pm tomorrow” is enough to add an event. The pill can remind you a few
   minutes before one. The days of a second calendar can stand below those of the
   month: the Persian, Islamic or Hebrew one, or the lunar one of China, Vietnam or Korea. The first three can also count the months.
+- agents: what Claude and Antigravity are working on, how far they are and what they have finished, from the hooks of Antigravity and your notes about the projects;
 - hours for the timesheet: “@Rossi call” starts the time, “@Rossi site 9-10:30” notes what is done, and a click copies the day or the week as a table.
 
 **Google Calendar** can be connected with one or several accounts: every calendar in its colour, new events straight into the one you

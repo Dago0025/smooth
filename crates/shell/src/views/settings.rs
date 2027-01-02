@@ -449,6 +449,8 @@ fn keys_of(p: Page) -> &'static [&'static str] {
             "home.todo",
             "home.hours",
             "home.chats",
+            "works.tab",
+            "works.tell",
             "hours.step",
             "bar.pill_clips",
             "home.notifications",
@@ -1025,6 +1027,19 @@ fn home(l: &mut List) {
     l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
     l.toggle(tr("Chats apart"), "WhatsApp, Telegram, Google Chat, Google Meet", cfg.home.chats, |c| c.home.chats ^= true);
     l.toggle(tr("Calendar"), "", cfg.home.calendar, |c| c.home.calendar ^= true);
+    l.section(tr("Agents"));
+    l.toggle("Claude, Antigravity", tr("A tab for what they are working on, and their number in the pill"), cfg.works.tab, |c| c.works.tab ^= true);
+    if cfg.works.tab {
+        let on = cfg.works.antigravity && st.hooked;
+        let (sub, label) = if on { (tr("Connected"), tr("Disconnect")) } else { (tr("Its hooks tell Smooth what it does, and nobody else"), tr("Connect")) };
+        l.button("Antigravity", sub, label, Act::Antigravity(!on));
+        if cfg.works.notes.is_empty() {
+            l.field(tr("Notes about the projects"), tr("The folder the agents write in, with an INDEX.md"), Field::Notes, tr("Path"));
+        } else {
+            l.button(tr("Notes about the projects"), &cfg.works.notes, tr("Remove"), Act::Set(Rc::new(|c| c.works.notes.clear())));
+        }
+        l.toggle(tr("Tell when one is done"), tr("Only who it was, as everybody can see the bar"), cfg.works.tell, |c| c.works.tell ^= true);
+    }
     l.section(tr("Timer and focus"));
     l.toggle(tr("Ring when the time is up"), "", cfg.home.ring, |c| c.home.ring ^= true);
     l.pick(tr("Quick timers"), tr("Minutes"), picks!(cfg.home.timers, home.timers; "3 · 10" => [3, 10], "5 · 15" => [5, 15], "10 · 30" => [10, 30], "20 · 60" => [20, 60]));
@@ -1612,6 +1627,8 @@ mod tests {
             "feeds.google",
             "feeds.new_events",
             "hours.clients",
+            "works.antigravity",
+            "works.notes",
             "ai.sources",
             "ai.accounts",
         ];

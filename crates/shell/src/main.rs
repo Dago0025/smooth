@@ -30,6 +30,7 @@ mod update;
 mod viewer;
 mod views;
 mod win;
+mod works;
 
 use smooth_platform::{taskbar, util};
 use std::time::{Duration, Instant};
@@ -44,6 +45,7 @@ const HELP: &str = "smooth [option]
   --install     copy to your programs, with a shortcut
   --uninstall   remove that copy
   --look FILE   show what is in a file; the same again closes it
+  --agents DIR  show what Claude and Antigravity do, with the notes about the projects in DIR
   --version";
 
 /// How long to wait for Explorer where there is nothing else to do.
@@ -53,7 +55,10 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map_or("", |s| s.as_str());
     let first = arg(0);
-    if matches!(first, "--render" | "--help" | "-h" | "/?" | "--version") {
+    if first == works::HOOK {
+        return works::hook();
+    }
+    if matches!(first, works::CONNECT | "--render" | "--help" | "-h" | "/?" | "--version") {
         // A program without a console can still write to the one it was started from.
         let _ = unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
     }
@@ -95,6 +100,13 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        works::CONNECT => match works::set_up(arg(1)) {
+            Ok(said) => println!("{said}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        },
         "--claude-statusline" => install::claude_line(),
         "--version" => println!("{} {}", smooth_core::APP, env!("CARGO_PKG_VERSION")),
         "--help" | "-h" | "/?" => println!("{HELP}"),

@@ -433,6 +433,14 @@ impl App {
                 self.show_tab(Tab::Chats, at);
             }
             Act::Hours => self.show_hours(at),
+            Act::Works => {
+                if self.st.toast.as_ref().is_some_and(|t| t.to == To::Works) {
+                    self.st.toast = None;
+                    self.dirty |= topic::NOTES;
+                }
+                self.show_tab(Tab::Agents, at);
+            }
+            Act::Antigravity(on) => self.antigravity(on),
             Act::Todo => {
                 self.show_tab(Tab::Todo, at);
             }
@@ -1156,6 +1164,12 @@ impl App {
         match f {
             Field::Search | Field::Filter | Field::Clips | Field::Find => {}
             Field::Work => self.take_line(),
+            Field::Notes => {
+                if self.notes_in(&text) {
+                    clear(self);
+                    self.set_field(None);
+                }
+            }
             Field::Client => {
                 clear(self);
                 // Another one can follow right away.
