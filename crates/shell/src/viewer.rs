@@ -398,7 +398,7 @@ impl Wire {
 /// Slow; runs on a thread of its own.
 fn load(path: &str, tones: &Tones, source: bool, browser: bool) -> Answer {
     let facts = look::facts(path);
-    let icon = facts.as_ref().and_then(|_| apps::icon(path, 48));
+    let icon = facts.as_ref().and_then(|_| apps::icon(path, 48, !tones.pal.dark));
     let got = match &facts {
         None => Got::Card(None, tr("It cannot be opened")),
         // Looking would bring all of it here.

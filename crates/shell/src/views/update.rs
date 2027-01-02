@@ -42,7 +42,7 @@ fn trouble(st: &State, sh: &Shared) -> f32 {
 pub fn size(st: &State, sh: &Shared, ctx: Ctx) -> (f32, f32) {
     let notes = st.update.release.as_ref().map_or(0.0, |r| places(sh, r, W - 2.0 * PAD).1);
     let notes = if notes > 0.0 { notes.min(NOTES) + 16.0 } else { 0.0 };
-    (W, (PAD + HEAD + notes + trouble(st, sh) + 18.0 + FOOT + PAD - 4.0).min(crate::layout::room(ctx)))
+    (W, (PAD + HEAD + notes + trouble(st, sh) + 18.0 + FOOT + PAD - 4.0).min(crate::layout::room(st, ctx)))
 }
 
 pub fn draw(ui: &mut Ui) {
@@ -102,7 +102,8 @@ pub fn draw(ui: &mut Ui) {
             ui.center(label, r, 13.0, 600, ink);
             ui.p.unclip();
         }
-        ui.spot(r, label, 14.0, Act::None).glow = None;
+        let s = ui.spot(r, label, 14.0, Act::None);
+        (s.role, s.value, s.glow) = (Role::Progress, v, None);
         return;
     }
     let mut last = |label: &str, kind, act| {

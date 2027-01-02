@@ -544,7 +544,7 @@ mod tests {
         ] {
             l.take(parse(s, &names_of()), None, day().add(d), at(18, 0)).unwrap();
         }
-        let monday = day().week_start(true);
+        let monday = day().week_start(0);
         let rows = l.sheet(monday, 7, 15, at(18, 0));
         let short: Vec<_> = rows.iter().map(|r| (r.day.d, r.client.as_str(), r.secs / 60, r.notes.join("+"))).collect();
         assert_eq!(short, [(28, "Rossi", 45, "call".into()), (29, "", 15, "lunch talk".into()), (29, "Blue Harbour", 120, "site".into()), (29, "Rossi", 45, "call+mail".to_string())]);
