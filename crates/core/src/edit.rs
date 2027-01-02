@@ -16,6 +16,8 @@ pub struct TextBox {
     pub anchor: usize,
     /// Active input-method composition, not yet committed to `text`.
     pub preedit: Option<Preedit>,
+    /// Whole texts are pasted here.
+    pub long: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -54,7 +56,7 @@ fn joined(c: &[char], i: usize) -> bool {
 impl TextBox {
     pub fn new(text: &str) -> Self {
         let n = text.chars().count();
-        Self { text: text.into(), caret: n, anchor: n, preedit: None }
+        Self { text: text.into(), caret: n, anchor: n, preedit: None, long: false }
     }
     pub fn len(&self) -> usize {
         self.text.chars().count()
@@ -66,7 +68,7 @@ impl TextBox {
         self.preedit.as_ref().is_some_and(|p| !p.text.is_empty())
     }
     pub fn set(&mut self, text: &str) {
-        *self = Self::new(text);
+        *self = Self { long: self.long, ..Self::new(text) };
     }
     pub fn selection(&self) -> (usize, usize) {
         (self.caret.min(self.anchor), self.caret.max(self.anchor))
@@ -137,8 +139,8 @@ impl TextBox {
         let clean = Self::clean_line(s);
         let (a, b) = self.selection();
         // Nothing that is typed here is longer; a whole log pasted by mistake is.
-        const MOST: usize = 2000;
-        let clean: String = clean.chars().take(MOST.saturating_sub(self.len() - (b - a))).collect();
+        let most = if self.long { 10_000 } else { 2000 };
+        let clean: String = clean.chars().take(most.saturating_sub(self.len() - (b - a))).collect();
         self.replace(a, b, &clean);
     }
     fn to(&self, m: Move) -> usize {
@@ -212,6 +214,16 @@ impl TextBox {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_some_take_a_whole_text() {
+        let len = |long| {
+            let mut t = TextBox { long, ..Default::default() };
+            t.insert(&"a".repeat(20_000));
+            t.insert("b");
+            t.len()
+        };
+        assert_eq!((len(false), len(true)), (2000, 10_000));
+    }
     #[test]
     fn typing_and_deleting_polish() {
         let mut t = TextBox::default();

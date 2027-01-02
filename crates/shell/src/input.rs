@@ -1388,7 +1388,7 @@ impl App {
         self.commit_field();
         self.st.field = f;
         if let Some(f) = f {
-            self.st.drafts.entry(f).or_default();
+            self.st.drafts.entry(f).or_default().long = f == Field::Ask;
         } else if let Some(h) = self.keyboard.take() {
             let _ = win::keyboard(h, false);
             self.make_room(h, None);
@@ -1569,7 +1569,7 @@ impl App {
             VK_ESCAPE => {
                 match self.st.field {
                     Some(f) if !self.st.draft(f).is_empty() && matches!(f, Field::Search | Field::Filter | Field::Clips | Field::Find | Field::FolderApps | Field::Work | Field::Ask) => {
-                        self.st.drafts.insert(f, TextBox::default());
+                        self.st.drafts.insert(f, TextBox { long: f == Field::Ask, ..Default::default() });
                         self.dirty |= topic::EDIT;
                         self.edited(f);
                     }

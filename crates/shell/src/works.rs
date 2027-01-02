@@ -242,7 +242,7 @@ impl App {
         if !done {
             return self.say(tr("That did not work"), &tr("{} was not found on this computer").replace("{}", who.name()));
         }
-        self.st.drafts.insert(Field::Ask, TextBox::default());
+        self.st.drafts.remove(&Field::Ask);
         self.close(false);
         if let (None, Some(id)) = (link, app) {
             self.show(&id);
@@ -253,7 +253,7 @@ impl App {
     pub fn ask_for(&mut self, name: &str) {
         let line = w::named(self.st.draft(Field::Ask), name);
         self.set_field(Some(Field::Ask));
-        self.st.drafts.insert(Field::Ask, TextBox::new(&line));
+        self.st.drafts.insert(Field::Ask, TextBox { long: true, ..TextBox::new(&line) });
         self.st.named = 0;
         self.dirty |= topic::EDIT;
     }
