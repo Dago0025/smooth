@@ -9,7 +9,7 @@ use smooth_core::config::{Config, Works};
 use smooth_core::date::Date;
 use smooth_core::i18n::{pair, tr};
 use smooth_core::store::write_atomic;
-use smooth_core::works::{self as w, Session, Who, Work};
+use smooth_core::works::{self as w, Session, Work};
 use smooth_platform::files::{watch, Watch};
 use smooth_platform::util;
 use std::io::{Read, Write};
@@ -219,6 +219,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use smooth_core::works::Who;
 
     /// As if they had been told by the two sources.
     #[test]
