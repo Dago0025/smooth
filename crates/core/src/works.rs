@@ -1,6 +1,7 @@
 //! What the agents of Claude and Antigravity are working on. Antigravity tells it by its hooks, which start Smooth for a moment; for every
 //! other one it stands in the notes the agents keep about the projects, a folder with an `INDEX.md` and a `memory.md` for each.
 use crate::agents::Phase;
+use crate::config::Target;
 use crate::date::Date;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -14,7 +15,7 @@ const KEPT: i64 = 12 * 3600;
 /// Longer than this a first line is no title.
 const TITLE: usize = 90;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Who {
     Claude,
     Antigravity,
@@ -71,6 +72,8 @@ pub struct Work {
     pub next: String,
     /// When it was last heard of, in UTC.
     pub at: i64,
+    /// What tells one end from the next of the same conversation or project.
+    pub run: String,
 }
 
 // What the hooks of Antigravity tell.
@@ -96,6 +99,8 @@ pub struct Session {
     pub tool: String,
     pub since: i64,
     pub at: i64,
+    /// How many questions it has been asked.
+    pub turns: u32,
 }
 
 fn text<'a>(v: &'a Value, k: &str) -> &'a str {
@@ -138,7 +143,7 @@ pub fn hear(was: Option<Session>, event: &Value, now: i64) -> Option<Session> {
         s.project = folder(dir);
     }
     match what {
-        "PreInvocation" if s.stand != Stand::Working => (s.stand, s.tools, s.tool) = (Stand::Working, 0, String::new()),
+        "PreInvocation" if s.stand != Stand::Working => (s.stand, s.tools, s.tool, s.turns) = (Stand::Working, 0, String::new(), s.turns + 1),
         "PreInvocation" => s.tool.clear(),
         "PreToolUse" => {
             s.stand = Stand::Working;
@@ -192,6 +197,7 @@ pub fn of_session(s: &Session, now: i64) -> Option<Work> {
         tool: (phase == Phase::Working && !s.tool.is_empty()).then(|| (s.tool.clone(), s.since)),
         next: String::new(),
         at: s.at,
+        run: s.turns.to_string(),
     })
 }
 
@@ -264,6 +270,7 @@ pub fn of_notes(project: &str, notes: &str, now: i64, written: i64, utc: impl Fn
         tool: None,
         next: next.trim().into(),
         at,
+        run: title.trim().into(),
     };
     let head = notes.lines().take_while(|l| !l.starts_with("## "));
     if let Some(line) = head.filter_map(|l| l.strip_prefix("> **🚧 Lavoro in corso**:")).next() {
@@ -329,11 +336,150 @@ pub fn sort(all: &mut [Work]) {
     };
     all.sort_by(|a, b| rank(a.phase).cmp(&rank(b.phase)).then(b.at.cmp(&a.at)).then(a.id.cmp(&b.id)));
 }
-/// What has ended since the last look, or asks for something.
-pub fn news<'a>(was: &[Work], now: &'a [Work]) -> Vec<&'a Work> {
-    let ends = |p: Phase| matches!(p, Phase::Done | Phase::Failed) || p.waits();
-    now.iter().filter(|w| ends(w.phase) && was.iter().find(|b| b.id == w.id).is_none_or(|b| b.phase != w.phase || b.title != w.title)).collect()
+/// What was finished, kept until somebody has seen it: also over a restart, and over midnight, when it leaves the notes of the day.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ended {
+    pub unseen: Vec<End>,
+    /// Those that were told already, the newest last.
+    known: Vec<String>,
 }
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct End {
+    id: String,
+    pub who: Who,
+    title: String,
+    project: String,
+    next: String,
+    run: String,
+    at: i64,
+    pub failed: bool,
+}
+impl End {
+    pub fn is(&self, w: &Work) -> bool {
+        self.id == w.id && self.run == w.run
+    }
+    fn work(&self) -> Work {
+        Work {
+            id: self.id.clone(),
+            who: self.who,
+            title: self.title.clone(),
+            project: self.project.clone(),
+            phase: if self.failed { Phase::Failed } else { Phase::Done },
+            step: None,
+            tools: 0,
+            tool: None,
+            next: self.next.clone(),
+            at: self.at,
+            run: self.run.clone(),
+        }
+    }
+}
+/// So many of them are known. What is forgotten is long off the list.
+const KNOWN: usize = 300;
+/// More that nobody has looked at are of no use.
+const UNSEEN: usize = 20;
+impl Ended {
+    /// Compares with what is there `now`, and says what has ended since. `first`: nothing was ever kept, so none of it is news.
+    pub fn look(&mut self, now: &[Work], first: bool) -> Vec<End> {
+        let key = |w: &Work| format!("{}\n{}", w.id, w.run);
+        let over: Vec<&Work> = now.iter().filter(|w| matches!(w.phase, Phase::Done | Phase::Failed)).collect();
+        let news: Vec<&Work> = over.into_iter().filter(|w| !self.known.contains(&key(w))).collect();
+        self.known.extend(news.iter().map(|w| key(w)));
+        self.known.drain(..self.known.len().saturating_sub(KNOWN));
+        // Somebody goes on with it, so they have seen how it ended.
+        let on = |e: &End| now.iter().any(|w| w.id == e.id && (w.run != e.run || w.phase == Phase::Working));
+        self.unseen.retain(|e| !on(e));
+        if first {
+            return vec![];
+        }
+        let end =
+            |w: &&Work| End { id: w.id.clone(), who: w.who, title: w.title.clone(), project: w.project.clone(), next: w.next.clone(), run: w.run.clone(), at: w.at, failed: w.phase == Phase::Failed };
+        let news: Vec<End> = news.iter().map(end).collect();
+        self.unseen.extend(news.iter().cloned());
+        self.unseen.drain(..self.unseen.len().saturating_sub(UNSEEN));
+        news
+    }
+    /// The list with what would be missing there.
+    pub fn with(all: &mut Vec<Work>, kept: &[End]) {
+        let more: Vec<Work> = kept.iter().filter(|e| !all.iter().any(|w| w.id == e.id)).map(End::work).collect();
+        all.extend(more);
+        sort(all);
+    }
+}
+
+// Asking for something.
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Project {
+    pub name: String,
+    /// Its folder on this computer, if it has one.
+    pub dir: Option<String>,
+}
+/// All projects there are notes about.
+pub fn projects(index: &str) -> Vec<Project> {
+    let row = |l: &str| {
+        let mut cells = l.trim().trim_matches('|').split('|').map(str::trim);
+        let name = cells.next()?.strip_prefix("**")?.split_once("**")?.0.trim();
+        let dir = cells.next()?.trim_matches('`').replace('/', "\\");
+        let b = dir.as_bytes();
+        let local = b.len() > 3 && b[0].is_ascii_alphabetic() && &b[1..3] == b":\\";
+        (!name.is_empty()).then(|| Project { name: name.into(), dir: local.then_some(dir) })
+    };
+    let mut all: Vec<Project> = index.lines().filter(|l| l.starts_with("| **")).filter_map(row).collect();
+    all.sort_by_key(|p| p.name.to_lowercase());
+    all
+}
+/// Whether these words begin with the name, and what is behind it.
+fn behind<'a>(words: &'a str, name: &str) -> Option<&'a str> {
+    let (head, rest) = (words.get(..name.len())?, &words[name.len()..]);
+    (head.eq_ignore_ascii_case(name) && !rest.starts_with(char::is_alphanumeric)).then_some(rest)
+}
+/// The names `@` can mean. None once one is there and followed by a space.
+pub fn meant(text: &str, names: &[String]) -> Vec<String> {
+    let Some((_, typed)) = crate::hours::mention(text) else { return vec![] };
+    let whole = names.iter().any(|n| behind(typed, n).is_some_and(|r| !r.is_empty() && r.trim().is_empty()));
+    if whole {
+        vec![]
+    } else {
+        crate::hours::meant(text, names)
+    }
+}
+/// The line with that name behind the `@`.
+pub fn named(text: &str, name: &str) -> String {
+    format!("{}@{name} ", crate::hours::mention(text).map_or(text, |m| m.0))
+}
+/// What to ask, and for which project: its name leaves the line and comes first, so that everybody understands it.
+pub fn request<'p>(text: &str, all: &'p [Project]) -> (String, Option<&'p Project>) {
+    let begins = |i: usize| !text[..i].ends_with(|c: char| !c.is_whitespace());
+    let at = text.match_indices('@').map(|m| m.0).filter(|i| begins(*i));
+    let found = at.filter_map(|i| {
+        // "ENDLESS STAR" is not "ENDLESS".
+        let p = all.iter().filter(|p| behind(&text[i + 1..], &p.name).is_some()).max_by_key(|p| p.name.len())?;
+        Some((i, p))
+    });
+    let Some((i, p)) = found.into_iter().next() else { return (text.trim().into(), None) };
+    let rest = format!("{} {}", text[..i].trim_end(), text[i + 1 + p.name.len()..].trim_start());
+    let rest = rest.trim();
+    (if rest.is_empty() { String::new() } else { format!("{}: {rest}", p.name) }, Some(p))
+}
+/// Windows cuts longer ones.
+const LINK: usize = 26_000;
+/// The address that opens the app of Claude with this in its field. It is sent there, by the user. `None`: there is no such address.
+pub fn link(to: Target, words: &str, project: Option<&Project>) -> Option<String> {
+    let q = crate::search::encode(words);
+    let dir = project.and_then(|p| p.dir.as_deref()).map(crate::search::encode);
+    let link = match (to, dir) {
+        (Target::Antigravity, _) => return None,
+        (Target::Claude, None) => format!("claude://claude.ai/new?q={q}"),
+        (Target::Claude, Some(d)) => format!("claude://cowork/new?q={q}&folder={d}"),
+        (Target::Code, None) => format!("claude://code/new?q={q}"),
+        (Target::Code, Some(d)) => format!("claude://code/new?q={q}&folder={d}"),
+    };
+    (link.len() <= LINK).then_some(link)
+}
+
 /// What the bar says: how far the only one is, or else how many there are. Everybody can see the bar, so nothing of what it is about.
 pub fn count(all: &[Work]) -> Option<String> {
     let on: Vec<&Work> = all.iter().filter(|w| w.phase == Phase::Working || w.phase.waits()).collect();
@@ -442,17 +588,59 @@ mod tests {
         assert_eq!(of_notes("P", notes, DAY.add(1).at(5), noon, |t| t), None, "that was yesterday");
         assert_eq!(of_notes("P", "nothing", later, noon, |t| t), None);
     }
+    fn work(id: &str, run: &str, phase: Phase) -> Work {
+        Work { id: id.into(), who: Who::Claude, title: run.into(), project: "P".into(), phase, step: None, tools: 0, tool: None, next: String::new(), at: 0, run: run.into() }
+    }
     #[test]
-    fn tells_what_has_ended_and_nothing_else() {
-        let w = |id: &str, title: &str, phase| Work { id: id.into(), who: Who::Claude, title: title.into(), project: "P".into(), phase, step: None, tools: 0, tool: None, next: String::new(), at: 0 };
-        let was = [w("a", "1", Phase::Working), w("b", "1", Phase::Done), w("c", "1", Phase::Done)];
-        let now = [w("a", "1", Phase::Done), w("b", "1", Phase::Done), w("c", "2", Phase::Done), w("d", "1", Phase::Working), w("e", "1", Phase::Done)];
-        assert_eq!(news(&was, &now).iter().map(|w| w.id.as_str()).collect::<Vec<_>>(), ["a", "c", "e"]);
-        assert_eq!((count(&was), count(&now[1..3])), (Some("1".into()), None));
-        assert_eq!(count(&[Work { step: Some((3, 7)), ..was[0].clone() }, was[1].clone()]).as_deref(), Some("3/7"));
-        let mut all = now.to_vec();
-        sort(&mut all);
-        assert_eq!(all[0].id, "d");
+    fn tells_what_has_ended_once() {
+        let ids = |v: Vec<End>| v.into_iter().map(|e| e.id).collect::<Vec<_>>();
+        let mut e = Ended::default();
+        let was = [work("a", "1", Phase::Working), work("b", "1", Phase::Done), work("c", "1", Phase::Done)];
+        assert!(e.look(&was, true).is_empty(), "there from before");
+        let now = [work("a", "1", Phase::Done), work("b", "1", Phase::Done), work("c", "2", Phase::Failed), work("d", "1", Phase::Working)];
+        assert_eq!(ids(e.look(&now, false)), ["a", "c"]);
+        assert!(e.look(&now, false).is_empty());
+        // As after a restart.
+        let mut e: Ended = serde_json::from_str(&serde_json::to_string(&e).unwrap()).unwrap();
+        assert!(e.look(&now, false).is_empty());
+        assert_eq!(e.unseen.iter().map(|x| x.failed).collect::<Vec<_>>(), [false, true]);
+        let mut all = vec![work("d", "1", Phase::Working)];
+        Ended::with(&mut all, &e.unseen);
+        assert_eq!(all.iter().map(|w| (w.id.as_str(), w.phase)).collect::<Vec<_>>(), [("d", Phase::Working), ("c", Phase::Failed), ("a", Phase::Done)], "it is yesterday's by now");
+        e.look(&[work("a", "2", Phase::Working)], false);
+        assert_eq!(e.unseen.len(), 1, "somebody goes on with it");
+    }
+    #[test]
+    fn says_how_many_or_how_far() {
+        let (a, b) = (work("a", "1", Phase::Working), work("b", "1", Phase::Done));
+        assert_eq!((count(&[a.clone(), b.clone()]), count(&[b.clone()])), (Some("1".into()), None));
+        assert_eq!(count(&[Work { step: Some((3, 7)), ..a }, b]).as_deref(), Some("3/7"));
+    }
+    #[test]
+    fn finds_the_project_in_a_request() {
+        let index = "| **ENDLESS** | `C:/Mods/Endless` | x | x | x |\n| **ENDLESS STAR** | `c:\\Star` | x | x | x |\n| **TV** (Philips) | `(nessuna cartella locale)` | x | x | x |\n| **SMOOTH** | `https://x/y` | x | x | x |\n";
+        let all = projects(index);
+        assert_eq!(
+            all.iter().map(|p| (p.name.as_str(), p.dir.as_deref())).collect::<Vec<_>>(),
+            [("ENDLESS", Some(r"C:\Mods\Endless")), ("ENDLESS STAR", Some(r"c:\Star")), ("SMOOTH", None), ("TV", None)]
+        );
+        let ask = |t: &str| {
+            let (words, p) = request(t, &all);
+            (words, p.map(|p| p.name.clone()))
+        };
+        assert_eq!(ask("@endless star fix the map"), ("ENDLESS STAR: fix the map".into(), Some("ENDLESS STAR".into())));
+        assert_eq!(ask("fix the map in @ENDLESS, please"), ("ENDLESS: fix the map in , please".into(), Some("ENDLESS".into())));
+        assert_eq!(ask("write to a@tv and @nobody"), ("write to a@tv and @nobody".into(), None));
+        assert_eq!(ask("@TV").0, "", "nothing is asked");
+        let names: Vec<String> = all.iter().map(|p| p.name.clone()).collect();
+        assert_eq!(meant("fix @endl", &names), ["ENDLESS", "ENDLESS STAR"]);
+        assert!(meant("@ENDLESS ", &names).is_empty() && meant("@SMOOTH fix", &names).is_empty());
+        assert_eq!(meant("@endless s", &names), ["ENDLESS STAR"]);
+        assert_eq!(named("fix @endl", "ENDLESS"), "fix @ENDLESS ");
+        let to = |t, i: usize| link(t, "a & b", Some(&all[i])).unwrap_or_default();
+        assert_eq!(to(Target::Claude, 1), "claude://cowork/new?q=a%20%26%20b&folder=c%3A%5CStar");
+        assert_eq!((to(Target::Claude, 2), to(Target::Code, 2)), ("claude://claude.ai/new?q=a%20%26%20b".into(), "claude://code/new?q=a%20%26%20b".into()));
+        assert_eq!((to(Target::Antigravity, 1), link(Target::Claude, &"è".repeat(9000), None)), (String::new(), None));
     }
     #[test]
     fn knows_whose_notification_it_is() {

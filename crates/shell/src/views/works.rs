@@ -2,12 +2,45 @@
 use crate::state::*;
 use crate::ui::*;
 use smooth_core::agents::Phase;
+use smooth_core::config::Target;
 use smooth_core::i18n::{pair, tr};
 use smooth_core::works::{Who, Work};
 use smooth_core::{rect, Rect};
 
 /// As high as a notification, as both are in one list.
 pub const ROW: f32 = 62.0;
+
+/// What is below the list: whom to ask, and the field.
+pub const BELOW: f32 = 36.0 + 6.0 + 32.0 + 6.0;
+
+/// The field to ask for something, and who is asked. `true`: the names of projects have the place of the list.
+pub fn draw(ui: &mut Ui, a: &mut Rect) -> bool {
+    let st = ui.st;
+    let to = st.cfg.works.to;
+    let hint = if st.projects.is_empty() { tr("What should it do?") } else { tr("What should it do? @project") };
+    let mut line = a.cut_bottom(36.0);
+    if !st.draft(Field::Ask).trim().is_empty() {
+        let tip = if to == Target::Antigravity { tr("Copy it and open Antigravity") } else { tr("Open it in the app, to be sent there") };
+        ui.icon_button(line.cut_right(36.0), g::RIGHT, tip, Act::Submit(Field::Ask)).tip = Some(tip.into());
+        line.cut_right(4.0);
+    }
+    ui.field(line, Field::Ask, hint, Some(g::ROBOT), 13.0);
+    a.cut_bottom(6.0);
+    let mut row = a.cut_bottom(32.0);
+    if st.notes_on(Tab::Agents).next().is_some() {
+        ui.icon_button(row.cut_right(32.0), g::DELETE, tr("Clear the notifications"), Act::NotesClear(Tab::Agents)).tip = Some(tr("Clear the notifications").into());
+        row.cut_right(4.0);
+    }
+    let items: Vec<_> = [("Claude", Target::Claude), ("Claude Code", Target::Code), ("Antigravity", Target::Antigravity)].into_iter().map(|(n, t)| (n.to_string(), t == to, Act::AskTo(t))).collect();
+    ui.segments(row, &items);
+    a.cut_bottom(6.0);
+    let names = if st.field == Some(Field::Ask) { st.names() } else { vec![] };
+    if names.is_empty() {
+        return false;
+    }
+    super::hours::choice(ui, *a, &names, Act::AskFor);
+    true
+}
 
 /// How it stands, in one word or two.
 fn stands(p: Phase) -> &'static str {
@@ -58,6 +91,10 @@ pub fn body(ui: &mut Ui, a: &mut Rect) {
         s.tip = (!w.next.is_empty()).then(|| pair(tr("Comes next"), &w.next));
         r.cut_left(8.0);
         let icon = r.cut_left(34.0).center(32.0, 32.0);
+        let new = st.fresh.iter().chain(&st.ended.unseen).any(|e| e.is(w));
+        if new {
+            ui.p.fill(hit, 12.0, c.accent.alpha(0.12));
+        }
         match app {
             Some(a) => ui.picture(&IconRef::App(a.id.clone()), icon),
             None if w.who == Who::Claude => super::marks::draw(ui.p, w.who.name(), icon.center(22.0, 22.0), c.text),
@@ -73,6 +110,7 @@ pub fn body(ui: &mut Ui, a: &mut Rect) {
         let col = match w.phase {
             Phase::Working => c.accent,
             Phase::Question | Phase::Approval | Phase::Failed => c.warn,
+            Phase::Done if new => c.accent,
             Phase::Done | Phase::Idle => c.faint,
         };
         let mut low = rect(r.x, r.y + 39.0, r.w, 16.0);
@@ -94,7 +132,7 @@ mod tests {
     use smooth_platform::notify::Note;
 
     fn work(phase: Phase) -> Work {
-        Work { id: "a".into(), who: Who::Antigravity, title: "Menu".into(), project: "Site".into(), phase, step: Some((3, 7)), tools: 0, tool: None, next: String::new(), at: 0 }
+        Work { id: "a".into(), who: Who::Antigravity, title: "Menu".into(), project: "Site".into(), phase, step: Some((3, 7)), tools: 0, tool: None, next: String::new(), at: 0, run: String::new() }
     }
     #[test]
     fn what_agents_say_is_with_what_they_do() {

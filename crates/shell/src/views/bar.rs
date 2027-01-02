@@ -235,6 +235,7 @@ fn detail(st: &State, i: Island, monitor: isize) -> String {
                 Rest::Todo(open, late) => format!("{}{}{}", plural(open as u64, "open task", "open tasks"), comma(), tr("{} overdue").replace("{}", &late.to_string())),
                 Rest::Copied(id) => st.stash.get(id).map(super::clips::kind).unwrap_or_default(),
                 Rest::Hello => greeting(st),
+                Rest::Ended(n, who) => ended(n, who),
             },
             _ => resting(st),
         },
@@ -258,6 +259,7 @@ fn whole(st: &State, i: Island, monitor: isize) -> Option<(String, Act)> {
             Pill::Shot => (tr("Screenshot").into(), Act::Open(What::Shot)),
             Pill::Code => (pair(tr("Copy"), &st.code.as_ref()?.digits), Act::CopyCode),
             Pill::Media => (st.track.as_ref().map(|t| format!("{} – {}", t.title, t.artist))?, Act::Toggle(if st.cfg.pill.player { What::Player } else { What::Home })),
+            Pill::Idle if st.cfg.pill.at_rest == AtRest::Greeting && matches!(st.rest(), Rest::Ended(..)) => (tr("Agents").to_string(), Act::Works),
             Pill::Idle if st.cfg.pill.at_rest == AtRest::Greeting && matches!(st.rest(), Rest::Todo(..)) => (tr("To do").to_string(), Act::Todo),
             Pill::Idle if st.cfg.bar.pill_clips => (tr("Clipboard").to_string(), Act::Toggle(What::Clips)),
             _ => (tr("Home").to_string(), Act::Toggle(What::Home)),
@@ -1251,13 +1253,18 @@ fn rest(f: &mut Flow, st: &State) {
             f.gap(8.0);
             f.text(&super::home::ago(st, i.at), 12.5, 400, c.dim);
         }
+        Rest::Ended(n, who) => {
+            f.icon(g::CHECK, 15.0, c.accent);
+            f.gap(9.0);
+            f.text(&ended(n, who), 13.0, 600, c.text);
+        }
         Rest::Hello => {
             f.add(8.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent));
             f.gap(9.0);
             f.text(&greeting(st), 13.0, 600, c.text);
         }
     }
-    if useful && st.cfg.bar.pill_clips && matches!(st.rest(), Rest::Todo(..)) {
+    if useful && st.cfg.bar.pill_clips && matches!(st.rest(), Rest::Todo(..) | Rest::Ended(..)) {
         // The words open the tasks, so what was copied has a button of its own.
         f.gap(14.0);
         let last = st.stash.items.first().map_or(tr("Nothing here yet").into(), super::clips::kind);
@@ -1324,10 +1331,29 @@ fn work(f: &mut Flow, st: &State, what: &Pill) {
     };
     badge(f, st, g::CLOCK, time.as_deref(), tr("Hours"), says, Act::Hours);
 }
-/// The agents of Claude and Antigravity that are at work. Only how many, or how far the only one is; on what is in the bubble.
+/// That agents are done: how many things, or who it was if it was one. Never what, as everybody can see the bar.
+fn ended(n: usize, who: Option<(smooth_core::works::Who, bool)>) -> String {
+    match who {
+        Some((w, failed)) => if failed { tr("{} has stopped") } else { tr("{} is done") }.replace("{}", w.name()),
+        None => plural(n as u64, "thing is done", "things are done"),
+    }
+}
+/// The agents of Claude and Antigravity: how many are at work, or how far the only one is; on what is in the bubble. Next to it stands
+/// how much is done that nobody has seen, unless the words say so already. A click is also the way to ask for something.
 fn agents(f: &mut Flow, st: &State, what: &Pill) {
-    let Some(n) = smooth_core::works::count(&st.works).filter(|_| welcome(what, true)) else { return };
-    badge(f, st, g::ROBOT, Some(&n), tr("Agents"), super::works::says(st), Act::Works);
+    if !st.cfg.works.tab {
+        return;
+    }
+    let n = smooth_core::works::count(&st.works);
+    let unseen = st.ended.unseen.len();
+    let said = *what == Pill::Idle && st.cfg.pill.at_rest == AtRest::Greeting;
+    if unseen > 0 && !said && welcome(what, true) {
+        badge(f, st, g::CHECK, Some(&unseen.to_string()), tr("Agents"), plural(unseen as u64, "thing is done", "things are done"), Act::Works);
+    }
+    if welcome(what, n.is_some()) {
+        let says = if n.is_some() { super::works::says(st) } else { tr("Ask Claude or Antigravity").into() };
+        badge(f, st, g::ROBOT, n.as_deref(), tr("Agents"), says, Act::Works);
+    }
 }
 /// What has a place at the end of the pill, while it shows this.
 fn beside(f: &mut Flow, st: &State, what: Pill) {

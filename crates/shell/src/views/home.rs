@@ -126,7 +126,21 @@ fn parts(st: &State, ctx: Ctx) -> Parts {
 /// How tall the list has to be for all that waits there. The same for every tab, so that they stay where they are when
 /// another one is chosen. What was copied is always a lot, and has a window of its own.
 fn needs(st: &State) -> f32 {
-    tabs(st).into_iter().map(|t| if t == Tab::Stash { 0.0 } else { rows(st, t) as f32 * row_height(t) + if t == Tab::Todo { 42.0 } else { 34.0 } }).fold(0.0, f32::max)
+    tabs(st)
+        .into_iter()
+        .map(|t| {
+            if t == Tab::Stash {
+                0.0
+            } else {
+                rows(st, t) as f32 * row_height(t)
+                    + match t {
+                        Tab::Todo => 42.0,
+                        Tab::Agents => super::works::BELOW,
+                        _ => 34.0,
+                    }
+            }
+        })
+        .fold(0.0, f32::max)
 }
 /// Whether the whole month leaves no room for the lists.
 pub fn crowded_out(st: &State, ctx: Ctx) -> bool {
@@ -221,12 +235,15 @@ pub fn draw(ui: &mut Ui) {
             ui.field(list.cut_bottom(36.0), Field::Todo, tr("Add a to-do"), Some(g::ADD), 13.0);
             list.cut_bottom(6.0);
         }
+        let names = on == Tab::Agents && super::works::draw(ui, &mut list);
         let rows = rows(st, on);
-        if matches!(on, Tab::Notes | Tab::Chats | Tab::Agents) && st.notes_on(on).next().is_some() {
+        if matches!(on, Tab::Notes | Tab::Chats) && st.notes_on(on).next().is_some() {
             ui.button(list.cut_bottom(28.0).center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear(on));
             list.cut_bottom(6.0);
         }
-        if rows == 0 {
+        if names {
+            // They are where the list is.
+        } else if rows == 0 {
             match on {
                 Tab::Stash => ui.empty(list, g::STASH, tr("Nothing here yet"), tr("What you copy waits here for you")),
                 Tab::Todo => ui.empty(list, g::TODO, tr("All done"), tr("Write down what you must not forget")),

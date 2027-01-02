@@ -116,7 +116,7 @@ pub enum Msg {
     MoreLimits,
     /// The agents of Claude and Antigravity have written something, and what it is.
     MoreWorks,
-    Works(u64, Vec<smooth_core::works::Work>),
+    Works(u64, Vec<smooth_core::works::Work>, Vec<smooth_core::works::Project>),
     Release(crate::update::Answer),
     /// How much of the new version is here, 0–1.
     Fetched(f32),

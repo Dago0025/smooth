@@ -3,6 +3,16 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.7.4
+
+### New
+
+- What Claude or Antigravity has finished stays in the pill until you have looked: "Claude is done", or a check mark with the number next to other things. It is
+  kept over a restart and over midnight, and what ended while the PC was off is told as well. In the tab "Agents" it is marked as new.
+- Ask for something from the tab "Agents": write it, choose Claude, Claude Code or Antigravity, and press Enter. `@` and a few letters call one of your projects.
+  The app of Claude opens with the words in its field and the folder of the project, and you send them there. Antigravity opens with the words copied.
+- The robot is always in the pill while it is at rest. A click opens the tab, with the caret in the field.
+
 ## 0.7.3
 
 ### New

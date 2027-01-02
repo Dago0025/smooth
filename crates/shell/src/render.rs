@@ -290,9 +290,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             }
             What::Home
         }
-        "works" | "works-empty" => {
+        "works" | "works-empty" | "works-ask" => {
             works(st);
             st.tab = Tab::Agents;
+            st.field = Some(Field::Ask);
+            if name == "works-ask" {
+                st.drafts.insert(Field::Ask, TextBox::new("Check the links @h"));
+            }
             if name == "works-empty" {
                 st.works.clear();
                 st.notes.retain(|n| n.app != "Claude");
@@ -649,6 +653,13 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
                         works(st);
                         st.works.truncate(1);
                     }
+                    "works-done" => {
+                        works(st);
+                        st.works.clear();
+                        st.events.clear();
+                        st.own.clear();
+                        st.track = None;
+                    }
                     "agent-copilot" => st.agents = Some(vec![Agent { by: Maker::Copilot, ..agent("Dark theme for the settings", Phase::Approval) }]),
                     "code" => {}
                     "music-line" => st.cfg.pill.progress = true,
@@ -955,13 +966,17 @@ fn works(st: &mut State) {
         tool: None,
         next: String::new(),
         at: now - ago * 60,
+        run: title.into(),
     };
+    st.projects = ["Harbour", "Lighthouse", "Notes", "Orchard"].map(|n| smooth_core::works::Project { name: n.into(), dir: None }).into();
     st.works = vec![
         Work { step: Some((3, 7)), next: "Check the menu on a phone".into(), ..work(Who::Claude, "Notes", "Dark theme for the settings", Phase::Working, 4) },
         Work { tools: 14, tool: Some(("run command".into(), now - 190)), ..work(Who::Antigravity, "Harbour", "Move the texts of the home page into files", Phase::Working, 3) },
         work(Who::Claude, "Orchard", "Import of the old articles", Phase::Idle, 260),
         Work { next: "Merge it".into(), ..work(Who::Claude, "Lighthouse", "Release notes", Phase::Done, 95) },
     ];
+    let done = st.works.clone();
+    st.ended.look(&done, false);
     let mut note = st.notes[0].clone();
     (note.id, note.app, note.aumid, note.face, note.source, note.chat) = (900, "Claude".into(), "Claude_x!Claude".into(), None, None, None);
     (note.title, note.body, note.at) = ("Dark theme for the settings".into(), "The second variant is ready to look at.".into(), now - 300);
