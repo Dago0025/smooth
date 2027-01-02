@@ -1324,8 +1324,14 @@ fn work(f: &mut Flow, st: &State, what: &Pill) {
     };
     badge(f, st, g::CLOCK, time.as_deref(), tr("Hours"), says, Act::Hours);
 }
+/// The agents of Claude and Antigravity that are at work. Only how many, or how far the only one is; on what is in the bubble.
+fn agents(f: &mut Flow, st: &State, what: &Pill) {
+    let Some(n) = smooth_core::works::count(&st.works).filter(|_| welcome(what, true)) else { return };
+    badge(f, st, g::ROBOT, Some(&n), tr("Agents"), super::works::says(st), Act::Works);
+}
 /// What has a place at the end of the pill, while it shows this.
 fn beside(f: &mut Flow, st: &State, what: Pill) {
+    agents(f, st, &what);
     bell(f, st, &what);
     work(f, st, &what);
 }

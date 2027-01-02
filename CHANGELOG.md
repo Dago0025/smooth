@@ -3,6 +3,18 @@
 What is under a version here becomes the text of its release, and what the program shows before it updates. So it is written for
 those who use Smooth: what they will notice, in plain words.
 
+## 0.7.3
+
+### New
+
+- A tab "Agents" in the home panel shows what Claude and Antigravity are working on: the project, how far it is, what comes next, and what was finished today.
+  A click opens the app. Their notifications are there as well. Switch it on under Settings → Home panel → Agents.
+- The pill shows how many of them are at work, or how far the only one is, such as 3/7. It says so when one is done, but never what it was about, as
+  everybody can see the bar.
+- Antigravity tells what it does by its hooks. "Connect" puts them into its `hooks.json`, next to those of others, and "Disconnect" takes them out again.
+- Everything else comes from a folder with notes about the projects, which the agents keep themselves. With that the work of Claude in the cloud shows, too.
+- `smooth --agents FOLDER` sets all of it up from a terminal.
+
 ## 0.7.2
 
 All of the official 0.7.0 and 0.7.1, brought together with what only this version has. Where both had the same thing, the one of this version stays.

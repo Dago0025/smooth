@@ -3,6 +3,7 @@ use super::bar::{greeting, music_color};
 use crate::state::*;
 use crate::ui::*;
 use smooth_compose::Align;
+use smooth_core::agents::Phase;
 use smooth_core::date::{countdown, minutes, part, Part};
 use smooth_core::i18n::{capital, pair, tr, weekday_short};
 use smooth_core::stash::StashKind;
@@ -25,11 +26,18 @@ const LOW_WEEK: f32 = 36.0;
 
 fn tabs(st: &State) -> Vec<Tab> {
     let h = &st.cfg.home;
-    [(h.stash && !st.cfg.bar.pill_clips, Tab::Stash), (h.todo, Tab::Todo), (h.hours, Tab::Hours), (h.notifications && h.chats, Tab::Chats), (h.notifications, Tab::Notes)]
-        .into_iter()
-        .filter(|t| t.0)
-        .map(|t| t.1)
-        .collect()
+    [
+        (h.stash && !st.cfg.bar.pill_clips, Tab::Stash),
+        (h.todo, Tab::Todo),
+        (h.hours, Tab::Hours),
+        (st.cfg.works.tab, Tab::Agents),
+        (h.notifications && h.chats, Tab::Chats),
+        (h.notifications, Tab::Notes),
+    ]
+    .into_iter()
+    .filter(|t| t.0)
+    .map(|t| t.1)
+    .collect()
 }
 fn has_lyrics(st: &State) -> bool {
     st.cfg.pill.lyrics && st.music().is_some()
@@ -193,6 +201,7 @@ pub fn draw(ui: &mut Ui) {
                         Tab::Stash => (tr("Stash"), 0),
                         Tab::Todo => (tr("To do"), st.to_do().iter().filter(|t| !t.done).count()),
                         Tab::Hours => (tr("Hours"), 0),
+                        Tab::Agents => (tr("Agents"), st.works.iter().filter(|w| w.phase == Phase::Working).count() + st.notes_on(t).count()),
                         Tab::Chats => (tr("Chats"), st.notes_on(t).count()),
                         Tab::Notes => (tr("Notifications"), st.notes_on(t).count()),
                         Tab::Lyrics => (tr("Lyrics"), 0),
@@ -213,7 +222,7 @@ pub fn draw(ui: &mut Ui) {
             list.cut_bottom(6.0);
         }
         let rows = rows(st, on);
-        if matches!(on, Tab::Notes | Tab::Chats) && rows > 0 {
+        if matches!(on, Tab::Notes | Tab::Chats | Tab::Agents) && st.notes_on(on).next().is_some() {
             ui.button(list.cut_bottom(28.0).center(170.0, 28.0), None, tr("Clear everything"), Kind::Quiet, Act::NotesClear(on));
             list.cut_bottom(6.0);
         }
@@ -228,6 +237,7 @@ pub fn draw(ui: &mut Ui) {
                 }
                 Tab::Chats => ui.empty(list, g::CHAT, tr("No messages"), "WhatsApp, Telegram, Google Chat, Google Meet"),
                 Tab::Hours => {}
+                Tab::Agents => ui.empty(list, g::ROBOT, tr("Nobody is at work"), tr("What Claude and Antigravity do shows here")),
                 Tab::Notes => ui.empty(list, g::BELL, tr("No notifications"), tr("Enjoy the quiet")),
                 Tab::Lyrics => no_words(ui, list),
             }
@@ -478,13 +488,14 @@ fn rows(st: &State, t: Tab) -> usize {
         Tab::Hours => 0,
         Tab::Lyrics => st.lyrics.as_ref().map_or(0, |l| l.len()),
         Tab::Notes | Tab::Chats => st.note_rows(t).len(),
+        Tab::Agents => st.works.len() + st.note_rows(t).len(),
     }
 }
 fn row_height(t: Tab) -> f32 {
     match t {
         Tab::Stash => 46.0,
         Tab::Todo | Tab::Hours => 36.0,
-        Tab::Notes | Tab::Chats => 62.0,
+        Tab::Notes | Tab::Chats | Tab::Agents => super::works::ROW,
         Tab::Lyrics => 34.0,
     }
 }
@@ -575,7 +586,10 @@ pub fn body(ui: &mut Ui) {
                 ui.text(words, r.inset(12.0, 0.0), size, weight, color);
             }
         }
-        Tab::Notes | Tab::Chats => {
+        Tab::Notes | Tab::Chats | Tab::Agents => {
+            if t == Tab::Agents {
+                super::works::body(ui, &mut a);
+            }
             let rows = st.note_rows(t);
             if let Some(first) = rows.iter().position(|r| r.open) {
                 let n = rows.iter().filter(|r| r.open).count();

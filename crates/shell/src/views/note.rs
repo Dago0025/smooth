@@ -20,6 +20,7 @@ pub fn whole(t: &Toast) -> (String, Act) {
     let act = match &t.to {
         To::Sender | To::Flash | To::Timer(_) | To::Event(_) => Act::NoteOpen(t.note.id),
         To::Thread(id) => Act::Agent(id.clone()),
+        To::Works => Act::Works,
         To::File(p) if smooth_core::downloads::starts_something(p) => Act::Reveal(p.clone()),
         To::File(p) => Act::Url(p.clone()),
         To::Update => Act::Open(What::Update),

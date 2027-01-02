@@ -320,6 +320,20 @@ fn known<'a, D: Deserializer<'a>, T: DeserializeOwned>(d: D) -> Result<Vec<T>, D
     Ok(Vec::<toml::Value>::deserialize(d)?.into_iter().filter_map(|v| v.try_into().ok()).collect())
 }
 
+/// The agents of Claude and Antigravity.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Works {
+    /// A tab in the home panel for what they do, and their number in the pill.
+    pub tab: bool,
+    /// Antigravity tells by its hooks.
+    pub antigravity: bool,
+    /// The folder with the notes the agents keep about the projects; empty for none.
+    pub notes: String,
+    /// The pill says so when one is done.
+    pub tell: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -332,6 +346,7 @@ pub struct Config {
     pub pill: PillCfg,
     pub home: Home,
     pub hours: Hours,
+    pub works: Works,
     pub weather: WeatherCfg,
     pub search: SearchCfg,
     pub alerts: Alerts,
@@ -1302,6 +1317,11 @@ impl Default for Hours {
         Self { clients: vec![], step: 15 }
     }
 }
+impl Default for Works {
+    fn default() -> Self {
+        Self { tab: false, antigravity: false, notes: String::new(), tell: true }
+    }
+}
 impl Default for WeatherCfg {
     fn default() -> Self {
         Self { town: None, units: Units::Celsius, air: false }
@@ -1442,6 +1462,7 @@ impl Config {
             pill: section(&t, "pill"),
             home: section(&t, "home"),
             hours: section(&t, "hours"),
+            works: section(&t, "works"),
             weather: section(&t, "weather"),
             search: section(&t, "search"),
             alerts: section(&t, "alerts"),

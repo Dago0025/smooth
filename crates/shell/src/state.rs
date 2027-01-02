@@ -20,6 +20,7 @@ use smooth_core::stash::{Sort, Stash};
 use smooth_core::store::{OwnEvent, ScreenTime, Todo};
 use smooth_core::tasks::{Aside, Task};
 use smooth_core::usage::Plan;
+use smooth_core::works::{Who, Work};
 use smooth_platform as os;
 use smooth_platform::image::Pixels;
 use std::cell::{Cell, RefCell};
@@ -166,6 +167,8 @@ pub enum Tab {
     Todo,
     /// What is being worked on, for the timesheet.
     Hours,
+    /// What the agents do, and their notifications.
+    Agents,
     /// Notifications of the programs for talking to each other, and all others.
     Chats,
     Notes,
@@ -181,6 +184,8 @@ pub enum Field {
     Work,
     /// Whose work it can be.
     Client,
+    /// The folder with the notes about the projects.
+    Notes,
     Agenda,
     Timer,
     /// When to switch the computer off.
@@ -341,6 +346,10 @@ pub enum Act {
     Chats,
     /// The same with the hours.
     Hours,
+    /// The same with the agents of Claude and Antigravity.
+    Works,
+    /// Be told by Antigravity what it does, or no longer.
+    Antigravity(bool),
     /// The same with what is to be done.
     Todo,
     /// The client meant by the `@` in the field.
@@ -543,6 +552,8 @@ pub enum To {
     Flash,
     /// A thread of T3 Code.
     Thread(String),
+    /// What one of Claude or Antigravity has done.
+    Works,
     /// A file that was downloaded.
     File(String),
     Update,
@@ -921,6 +932,10 @@ pub struct State {
     /// The only screen that tells about the newest notification or code; none if all of them do.
     pub told_on: Option<isize>,
     pub claude_ready: bool,
+    /// Antigravity tells us what it does.
+    pub hooked: bool,
+    /// What the agents of Claude and Antigravity are working on, and what they have done today.
+    pub works: Vec<Work>,
     pub autostart: bool,
     /// This is the copy that `--install` made.
     pub installed: bool,
@@ -1114,6 +1129,8 @@ impl State {
             size: None,
             told_on: None,
             claude_ready: false,
+            hooked: false,
+            works: vec![],
             autostart: false,
             installed: false,
             settings_at: (0.0, 0.0),
@@ -1282,9 +1299,8 @@ impl State {
     /// nothing to keep apart, and messages from chats are all there, one below the other.
     pub fn note_rows(&self, t: Tab) -> Vec<NoteRow> {
         let row = |i| NoteRow { i, behind: vec![], group: None, open: false };
-        let apart = self.cfg.home.chats;
-        let on: Vec<usize> = (0..self.notes.len()).filter(|i| (apart && self.notes[*i].chat.is_some()) == (t == Tab::Chats)).collect();
-        if t == Tab::Chats {
+        let on: Vec<usize> = (0..self.notes.len()).filter(|i| self.tab_of(&self.notes[*i]) == t).collect();
+        if t != Tab::Notes {
             return on.into_iter().map(row).collect();
         }
         let from: Vec<_> = on.iter().map(|i| &self.notes[*i]).map(|n| format!("{}\n{}\n{}", self.sender(n), n.app, n.source.as_deref().unwrap_or(""))).collect();
@@ -1794,10 +1810,21 @@ impl State {
             (self.day, 1)
         }
     }
-    /// The notifications on one of the two tabs that have some. Without a tab for chats they are with the others.
+    /// The tab a notification is on. Without one for chats or agents theirs are with the others.
+    fn tab_of(&self, n: &os::notify::Note) -> Tab {
+        match n.chat {
+            Some(_) if self.cfg.home.chats => Tab::Chats,
+            None if self.cfg.works.tab && Who::speaks(&n.app, &n.aumid).is_some() => Tab::Agents,
+            _ => Tab::Notes,
+        }
+    }
+    /// The notifications on one of the tabs that have some.
     pub fn notes_on(&self, t: Tab) -> impl Iterator<Item = &os::notify::Note> {
-        let apart = self.cfg.home.chats;
-        self.notes.iter().filter(move |n| (apart && n.chat.is_some()) == (t == Tab::Chats))
+        self.notes.iter().filter(move |n| self.tab_of(n) == t)
+    }
+    /// The app of Claude or Antigravity, if it is installed.
+    pub fn app_behind(&self, who: Who) -> Option<&os::apps::App> {
+        self.apps.iter().filter(|a| who != Who::Other && a.name.starts_with(who.name())).min_by_key(|a| a.name.len())
     }
     /// How many messages from chats wait; `None` if they have no tab.
     pub fn chats(&self) -> Option<usize> {

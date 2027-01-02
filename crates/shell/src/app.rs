@@ -58,6 +58,8 @@ fn measure_every(on_bar: bool, opened: bool, game: bool, looks: u32) -> Option<u
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tick {
     Minute,
+    /// Look what the agents of Claude and Antigravity are working on.
+    Works,
     Second,
     /// The next second on the clock of the bar.
     Clock,
@@ -300,6 +302,7 @@ pub struct App {
     /// The files with limits of one's own.
     sources: Vec<(String, Option<os::files::Watch>)>,
     agents: [AgentsOf; Maker::ALL.len()],
+    pub desk: crate::works::Desk,
     /// The app whose message was clicked, and the window that was in front then.
     pub unanswered: Option<(String, isize)>,
     blinks: Blinks<(isize, u32)>,
@@ -471,6 +474,7 @@ impl App {
         st.contrast = util::contrast();
         st.battery = power::battery();
         st.claude_ready = crate::install::claude_ready();
+        st.hooked = crate::works::hooked();
         st.installed = crate::install::installed();
         media::quiet(&st.cfg.pill.quiet);
         let to = Services {
@@ -518,6 +522,7 @@ impl App {
             walls: HashMap::new(),
             used_up: HashMap::new(),
             sources: vec![],
+            desk: Default::default(),
             agents: Default::default(),
             unanswered: None,
             blinks: Default::default(),
@@ -616,6 +621,7 @@ impl App {
         // To the very end.
         std::mem::forget(os::files::watch(&util::data_dir(), move || link.send(Msg::DataChanged)));
         a.watch_sources();
+        a.watch_works();
         a.refresh_apps();
         os::wallpaper::watch(a.link.post(|()| Msg::DesktopChanged));
         a.wallpaper();
@@ -948,6 +954,7 @@ impl App {
                 self.power();
                 self.look_at_keyboard();
                 self.screen_time();
+                self.works_age(self.st.now.div_euclid(86_400) != was_day);
                 self.work_goes_on();
                 self.expire_clips();
                 self.after(Tick::Minute, (60 - self.st.now.rem_euclid(60)) as u64 * 1000 + 20);
@@ -1192,6 +1199,7 @@ impl App {
                 jobs::limits(&self.link, &self.st.cfg.ai, by);
                 self.after(Tick::Limits, if self.st.cfg.bar.zone(Island::Ai).is_some() { 60_000 } else { 600_000 });
             }
+            Tick::Works => self.look_at_works(),
             Tick::Agents => {
                 Maker::ALL.into_iter().for_each(|by| self.look_at_agents(by));
                 if self.st.cfg.alerts.any_agents() {
@@ -1992,6 +2000,13 @@ impl App {
                 self.limits();
             }
             // Not at once, as many write in pieces.
+            // It writes several files, one after the other.
+            Msg::MoreWorks => self.after(Tick::Works, 300),
+            Msg::Works(turn, now) => {
+                if jobs::WORKS.counts(turn) {
+                    self.works(now);
+                }
+            }
             Msg::MoreLimits => self.after(Tick::Limits, 1000),
             Msg::Release(a) => self.newest(a),
             Msg::Fetched(v) => {
@@ -3057,6 +3072,7 @@ impl App {
                 }
                 jobs::autostart(&self.link, None);
                 self.st.claude_ready = crate::install::claude_ready();
+                self.st.hooked = crate::works::hooked();
             }
             _ => {}
         }
@@ -3864,6 +3880,9 @@ impl App {
         }
         if Maker::ALL.iter().any(|m| was.alerts.of(*m) != now.alerts.of(*m)) {
             self.after(Tick::Agents, 0);
+        }
+        if was.works != now.works {
+            self.watch_works();
         }
         if was.ai != now.ai {
             self.watch_sources();

@@ -98,6 +98,10 @@ pub fn start() {
 fn folder(var: &str, rest: &str) -> PathBuf {
     PathBuf::from(std::env::var_os(var).unwrap_or_default()).join(rest)
 }
+/// The copy that will still be there tomorrow: the installed one, if there is one.
+pub fn lasting() -> PathBuf {
+    Some(home().join("smooth.exe")).filter(|p| p.is_file()).unwrap_or_else(exe)
+}
 fn home() -> PathBuf {
     folder("LOCALAPPDATA", r"Programs\Smooth")
 }
@@ -190,6 +194,7 @@ pub fn uninstall() -> Done {
             let _ = std::fs::remove_file(f);
         }
     }
+    let _ = crate::works::disconnect();
     set_autostart(false)?;
     let _ = std::fs::remove_file(shortcut());
     crate::update::clean_beside(&to);
